@@ -60,9 +60,9 @@ Without Google configured the form validates and then shows "Registration is not
    - Who has access: **Anyone**
    - Click **Deploy**, then **Authorize access** and approve the Google permission prompt (the script needs access to the spreadsheet it is attached to). On the "Google hasn't verified this app" screen choose Advanced > Go to project. This is your own script.
 5. Copy the **Web app URL** (ends in `/exec`). That is `APPS_SCRIPT_URL`.
-6. Quick check, replace the URL: `curl -s "<WEB_APP_URL>"` must return `{"ok":false,"error":"not_found"}`. A POST without the secret must return `unauthorized`:
+6. Quick check, replace the URL: `curl -s "<WEB_APP_URL>"` must return `{"ok":false,"error":"not_found"}`. A POST with a wrong secret must return `unauthorized` (do not add `-X POST`: with `-L`, curl would repeat the POST on Google's redirect and get an HTML error page; Apps Script answers the redirected GET):
    ```bash
-   curl -s -L -X POST "<WEB_APP_URL>" -H 'Content-Type: text/plain' -d '{"secret":"wrong","dedupeKey":"x","row":[]}'
+   curl -sL "<WEB_APP_URL>" -H 'Content-Type: text/plain' -d '{"secret":"wrong","dedupeKey":"x","row":[]}'
    ```
 
 **Changing the script later:** Deploy > Manage deployments > edit (pencil) > Version: New version > Deploy. The URL stays the same. Saving the code alone does not update the live web app.
