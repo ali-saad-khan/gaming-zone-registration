@@ -24,8 +24,10 @@ function safeEqual_(a, b) {
   return diff === 0;
 }
 
+// Same rule as the Next.js server: a clean +digits phone number is kept as is.
 function neutralize_(v) {
   v = String(v);
+  if (/^\+\d+$/.test(v)) return v;
   return /^[=+\-@\t\r]/.test(v) ? "'" + v : v;
 }
 
