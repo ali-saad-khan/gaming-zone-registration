@@ -1,0 +1,80 @@
+/**
+ * Gaming zone registrations -> Google Sheet.
+ *
+ * Bound to the Google Sheet (Extensions > Apps Script). Deployed as a Web app that runs as
+ * the sheet owner. The Next.js server is the only caller and must send SHARED_SECRET.
+ *
+ * Script Properties (Project Settings > Script properties):
+ *   SHARED_SECRET  long random string, identical to APPS_SCRIPT_SECRET on Vercel
+ *   SHEET_NAME     optional, defaults to "Registrations"
+ */
+
+var HEADERS = ['Submission ID', 'Submission timestamp (UTC)', 'Full name', 'Phone number', 'Email address', 'Marketing consent'];
+var DEDUPE_SECONDS = 6 * 60 * 60; // CacheService maximum
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// Constant-time comparison so the secret cannot be guessed byte by byte from response timing.
+function safeEqual_(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function neutralize_(v) {
+  v = String(v);
+  return /^[=+\-@\t\r]/.test(v) ? "'" + v : v;
+}
+
+function getSheet_() {
+  var props = PropertiesService.getScriptProperties();
+  var name = props.getProperty('SHEET_NAME') || 'Registrations';
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(name) || ss.insertSheet(name);
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    // Plain text format for every data column: nothing typed by a customer is ever parsed as a formula.
+    sheet.getRange(2, 1, sheet.getMaxRows() - 1, HEADERS.length).setNumberFormat('@');
+  }
+  return sheet;
+}
+
+function doPost(e) {
+  var lock = LockService.getScriptLock();
+  try {
+    var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    var secret = PropertiesService.getScriptProperties().getProperty('SHARED_SECRET');
+    if (!secret || !safeEqual_(String(body.secret || ''), secret)) return json_({ ok: false, error: 'unauthorized' });
+
+    var row = body.row;
+    var dedupeKey = String(body.dedupeKey || '');
+    if (!Array.isArray(row) || row.length !== HEADERS.length || !dedupeKey) return json_({ ok: false, error: 'bad_request' });
+
+    if (!lock.tryLock(10000)) return json_({ ok: false, error: 'busy' });
+
+    var cache = CacheService.getScriptCache();
+    var cacheKey = 'reg:' + dedupeKey;
+    if (cache.get(cacheKey)) return json_({ ok: true, duplicate: true }); // a retried request: already saved
+
+    var values = row.map(neutralize_);
+    var sheet = getSheet_();
+    var target = sheet.getLastRow() + 1;
+    sheet.getRange(target, 1, 1, HEADERS.length).setNumberFormat('@').setValues([values]);
+    SpreadsheetApp.flush();
+    cache.put(cacheKey, '1', DEDUPE_SECONDS);
+    return json_({ ok: true });
+  } catch (err) {
+    return json_({ ok: false, error: 'server_error' }); // never echo internals back
+  } finally {
+    try { lock.releaseLock(); } catch (ignore) {}
+  }
+}
+
+// Opening the /exec URL in a browser must not reveal anything.
+function doGet() {
+  return json_({ ok: false, error: 'not_found' });
+}

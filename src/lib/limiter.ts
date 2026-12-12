@@ -1,0 +1,11 @@
+import { createRateLimiter } from "./rateLimit";
+
+/**
+ * 30 requests per 10 minutes per IP, per server instance (see the limitation note in rateLimit.ts).
+ * Deliberately generous: customers on the venue's own Wi-Fi share one public IP.
+ */
+export const REGISTRATION_LIMIT = 30;
+export const registrationLimiter = createRateLimiter(REGISTRATION_LIMIT, 10 * 60 * 1000);
+
+/** Cookie set by /api/register only after the row is saved. Holds no personal data. */
+export const SUCCESS_COOKIE = "reg_ok";
