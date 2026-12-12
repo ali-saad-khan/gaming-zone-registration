@@ -2,6 +2,10 @@
 
 A small web app for a gaming zone. A QR code on the tables opens a mobile registration form; each submission is saved as one row in a **private Google Sheet**, and the customer sees a thank-you page.
 
+<p align="center"><img src="docs/registration-form.png" alt="The mobile registration form" width="300"></p>
+
+Built as a template: the zone name, logo and sheet are configuration, so it can be adapted to a venue, a club, an event or a class in an afternoon. MIT licensed.
+
 - Next.js 15 (App Router), TypeScript (strict), Tailwind CSS 3
 - Form posts to a server Route Handler (`/api/register`), which validates and forwards the row to **Google Apps Script**
 - No database, no auth, no paid services, no CAPTCHA
