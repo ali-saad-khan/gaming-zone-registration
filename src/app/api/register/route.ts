@@ -60,6 +60,12 @@ export async function POST(req: Request) {
   if (!result.ok) return json({ ok: false, error: "Please check the highlighted fields.", fields: result.errors }, 400);
 
   const outcome = await registerCustomer(result.data);
+  if (outcome.status === "already_registered") {
+    return json(
+      { ok: false, code: "already_registered", error: "This phone number or email address is already registered. Each person can register once." },
+      409,
+    );
+  }
   if (outcome.status === "failed") {
     const notReady = outcome.reason === "not_configured";
     return json(

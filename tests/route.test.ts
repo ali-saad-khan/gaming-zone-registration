@@ -119,12 +119,21 @@ describe("POST /api/register", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("writes only one row when the same details arrive again with a new token", async () => {
-    const fetchMock = mockAppsScript();
-    await POST(jsonRequest(validBody()));
+  it("answers 409 and saves nothing when the sheet says the email or phone is already registered", async () => {
+    let calls = 0;
+    mockAppsScript(() => {
+      calls++;
+      return new Response(JSON.stringify(calls === 1 ? { ok: true } : { ok: false, error: "already_registered" }), { status: 200 });
+    });
+    const first = await POST(jsonRequest(validBody()));
     const again = await POST(jsonRequest(validBody()));
-    expect(again.status).toBe(200);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(first.status).toBe(200);
+    expect(again.status).toBe(409);
+    expect(again.headers.get("set-cookie")).toBeNull();
+    const data = (await again.json()) as { ok: boolean; code: string; error: string };
+    expect(data).toMatchObject({ ok: false, code: "already_registered" });
+    expect(JSON.stringify(data)).not.toContain("alex");
+    expect(calls).toBe(2); // not retried: a duplicate is a final answer
   });
 
   it("writes only one row for two simultaneous submissions", async () => {

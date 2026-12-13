@@ -94,7 +94,7 @@ npm run typecheck
 npm run build
 ```
 
-Covered: valid submissions and row shape (UTC timestamp, server-generated ID), missing fields, invalid emails, over-long and malformed input, Google failures (rejected, unreachable, temporary then recovered), duplicate submissions (same form, same details, simultaneous), formula injection, rate limiting, request-size/origin/content-type checks, honeypot, no personal data in responses or logs, and that the thank-you page is only reachable after a successful save.
+Covered: valid submissions and row shape (UTC timestamp, server-generated ID), missing fields, invalid emails, over-long and malformed input, Google failures (rejected, unreachable, temporary then recovered), duplicate submissions (same form, simultaneous), the "already registered" answer, and the Apps Script uniqueness rules (phone formats, Gmail aliases) run against the real `Code.gs`, formula injection, rate limiting, request-size/origin/content-type checks, honeypot, no personal data in responses or logs, and that the thank-you page is only reachable after a successful save.
 
 ## 7. Deploy to Vercel
 
@@ -127,7 +127,7 @@ Print at least 3 x 3 cm (5 x 5 cm on a table is comfortable), dark on light, kee
 1. Open the deployed URL (or scan the QR).
 2. Submit with test details (use your own number and email).
 3. You should land on "You're registered!". Open the sheet and confirm a new row appeared with the six columns filled.
-4. Submit the identical details again: you still see the thank-you page but no second row is added (duplicate protection).
+4. Submit again with the same email or the same phone number (even written differently, e.g. `0300 1234567` and `+92 300 1234567`): the form shows "already registered" and no second row is added.
 5. Delete your test rows from the sheet before handing over.
 
 ## 10. Troubleshooting
@@ -146,7 +146,7 @@ Print at least 3 x 3 cm (5 x 5 cm on a table is comfortable), dark on light, kee
 ## 11. Limits and known limitations
 
 - **Rate limiting is in-memory and per serverless instance.** Vercel can run many instances and recycles them, so the limiter slows a casual spammer or a stuck retry loop but is **not** a global limit and will not stop a determined attacker. A global limit needs shared storage (Upstash Redis / Vercel KV), deliberately left out of this MVP. The honeypot field and the same-origin check add light protection; there is no CAPTCHA.
-- **Duplicate protection** has two layers: an in-memory check on the server instance, and a dedupe key stored in Apps Script's cache for 6 hours, which is shared across all instances. A person who re-registers with identical details after 6 hours gets a new row.
+- **One registration per email and per phone number.** The Apps Script checks the sheet itself, under the same lock that serialises writes, so two simultaneous submissions cannot both pass and every server instance sees the same answer. Phones are compared on their last 10 digits (so national and international formats match); emails are compared case-insensitively, and for Gmail/Googlemail dots and `+tags` are ignored. A repeat gets HTTP 409 and an "already registered" message; nothing is written. A double tap of the same form is answered with success without a second write. Limits: this stops casual repeats, not someone with a different real email *and* a different number; it does not prove the person owns the contact details (that needs an OTP, which costs money for SMS and adds friction at the desk). The "already registered" answer also confirms that a contact is on the list, which the rate limiter makes slow to harvest. If the owner deletes a row, that person can register again.
 - **Apps Script quotas:** Google applies daily quotas and a simultaneous-execution limit to web apps (see Google's current Apps Script quota page). The script serialises writes with a lock (10 s wait). A gaming zone's volume is small compared with these limits, but check the quota page for your account type. A Google Sheet holds about 10 million cells (about 1.6 million rows of 6 columns).
 - Apps Script adds latency, typically 1 to 3 seconds per submission.
 - A "Anyone" web app is reachable by URL; only the shared secret protects writes. Rotate it if it leaks (change it in Script Properties and in Vercel, then redeploy both).

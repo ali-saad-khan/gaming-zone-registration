@@ -31,6 +31,38 @@ function neutralize_(v) {
   return /^[=+\-@\t\r]/.test(v) ? "'" + v : v;
 }
 
+// --- Uniqueness: one registration per email and per phone number --------------------------------
+var PHONE_MATCH_DIGITS = 10; // compare the last 10 digits, so 0300 1234567 and +92 300 1234567 match
+
+function phoneKey_(v) {
+  var d = String(v).replace(/\D/g, '');
+  return d.length > PHONE_MATCH_DIGITS ? d.slice(-PHONE_MATCH_DIGITS) : d;
+}
+
+// Lower-case; for Gmail also ignore dots and +tags, which all reach the same inbox.
+function emailKey_(v) {
+  var e = String(v).replace(/^'/, '').trim().toLowerCase();
+  var at = e.lastIndexOf('@');
+  if (at < 1) return e;
+  var local = e.slice(0, at), domain = e.slice(at + 1);
+  if (domain === 'gmail.com' || domain === 'googlemail.com') {
+    local = local.split('+')[0].replace(/\./g, '');
+    domain = 'gmail.com';
+  }
+  return local + '@' + domain;
+}
+
+function alreadyRegistered_(sheet, phone, email) {
+  var last = sheet.getLastRow();
+  if (last < 2) return false;
+  var pk = phoneKey_(phone), ek = emailKey_(email);
+  var data = sheet.getRange(2, 4, last - 1, 2).getValues(); // columns D (phone) and E (email)
+  for (var i = 0; i < data.length; i++) {
+    if ((pk && phoneKey_(data[i][0]) === pk) || emailKey_(data[i][1]) === ek) return true;
+  }
+  return false;
+}
+
 function getSheet_() {
   var props = PropertiesService.getScriptProperties();
   var name = props.getProperty('SHEET_NAME') || 'Registrations';
@@ -64,6 +96,8 @@ function doPost(e) {
 
     var values = row.map(neutralize_);
     var sheet = getSheet_();
+    // Checked while holding the lock, so two simultaneous submissions cannot both pass.
+    if (alreadyRegistered_(sheet, row[3], row[4])) return json_({ ok: false, error: 'already_registered' });
     var target = sheet.getLastRow() + 1;
     sheet.getRange(target, 1, 1, HEADERS.length).setNumberFormat('@').setValues([values]);
     SpreadsheetApp.flush();

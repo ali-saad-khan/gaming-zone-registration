@@ -4,13 +4,16 @@ import type { RegistrationInput } from "./validation";
 
 export type RegisterOutcome =
   | { status: "saved" }
-  | { status: "duplicate" }
+  | { status: "duplicate" } // the very same form submission arrived again (double tap / retry)
+  | { status: "already_registered" } // a different submission with an email or phone already on the sheet
   | { status: "failed"; reason: "not_configured" | "unavailable" | "rejected" };
 
 const DUPLICATE_WINDOW_MS = 10 * 60 * 1000;
 
-// Remembers what was already saved recently. Only hashes are kept, never the personal data.
-// In-memory and per instance (see README): the Apps Script dedupe key is the global guard.
+// Remembers which form submissions (by token) were already saved recently, so a double tap or a
+// retry is answered with success without a second call. Only a hash is kept, never personal data.
+// In-memory and per instance. Uniqueness of email and phone is NOT decided here: the Apps Script
+// checks the sheet itself while holding a lock, which is the only place that sees every instance.
 const saved = new Map<string, number>();
 const inFlight = new Map<string, Promise<RegisterOutcome>>();
 
@@ -27,11 +30,10 @@ export function resetRegisterState() {
 
 export async function registerCustomer(input: RegistrationInput, now = new Date()): Promise<RegisterOutcome> {
   const tokenKey = `t:${sha(input.clientToken)}`;
-  const contentKey = `c:${sha(`${input.email}|${input.phone}`)}`;
   prune(now.getTime());
 
-  if (saved.has(tokenKey) || saved.has(contentKey)) return { status: "duplicate" };
-  const running = inFlight.get(tokenKey) ?? inFlight.get(contentKey);
+  if (saved.has(tokenKey)) return { status: "duplicate" };
+  const running = inFlight.get(tokenKey);
   if (running) return running.then((r) => (r.status === "saved" ? { status: "duplicate" } : r));
 
   const work = (async (): Promise<RegisterOutcome> => {
@@ -48,19 +50,17 @@ export async function registerCustomer(input: RegistrationInput, now = new Date(
         input.clientToken,
       );
       saved.set(tokenKey, now.getTime());
-      saved.set(contentKey, now.getTime());
       return { status: "saved" };
     } catch (err) {
-      const reason = err instanceof SheetsError ? err.code : "unavailable";
+      if (err instanceof SheetsError && err.code === "already_registered") return { status: "already_registered" };
+      const reason = err instanceof SheetsError && err.code !== "already_registered" ? err.code : "unavailable";
       // Log the failure category only. Never log names, phones or emails.
       console.error(`[register] save failed: ${reason}`);
       return { status: "failed", reason };
     } finally {
       inFlight.delete(tokenKey);
-      inFlight.delete(contentKey);
     }
   })();
   inFlight.set(tokenKey, work);
-  inFlight.set(contentKey, work);
   return work;
 }
