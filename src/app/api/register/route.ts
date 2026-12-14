@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { getWhatsAppConfig, LIMITS, verificationMode } from "@/lib/config";
+import { getBridgeToken, getWhatsAppConfig, LIMITS, verificationMode } from "@/lib/config";
 import { registrationLimiter, SUCCESS_COOKIE } from "@/lib/limiter";
-import { registerCustomer, startWhatsAppRegistration } from "@/lib/register";
+import { registerCustomer, startLinkRegistration, startWhatsAppRegistration } from "@/lib/register";
 import { validateRegistration } from "@/lib/validation";
 
 export const runtime = "nodejs";
@@ -56,7 +56,8 @@ export async function POST(req: Request) {
     return json({ ok: true }, 200);
   }
 
-  const whatsapp = verificationMode() === "whatsapp";
+  const mode = verificationMode();
+  const whatsapp = mode === "whatsapp";
   const result = validateRegistration(payload, { requirePhone: !whatsapp });
   if (!result.ok) return json({ ok: false, error: "Please check the highlighted fields.", fields: result.errors }, 400);
 
@@ -65,6 +66,24 @@ export async function POST(req: Request) {
     code: "already_registered",
     error: "This phone number or email address is already registered. Each person can register once.",
   };
+
+  if (mode === "whatsapp-link") {
+    if (!getBridgeToken()) return json({ ok: false, error: "Registration is not available right now. Please ask a member of staff." }, 503);
+    const queued = await startLinkRegistration(result.data);
+    if (queued.status === "already_registered") return json(ALREADY, 409);
+    if (queued.status === "rate_limited") {
+      return json({ ok: false, code: "rate_limited", error: "We've already sent several messages to that number. Please wait a while, or ask a member of staff." }, 429);
+    }
+    if (queued.status === "failed") {
+      const notReady = queued.reason === "not_configured";
+      return json(
+        { ok: false, error: notReady ? "Registration is not available right now. Please ask a member of staff." : "We couldn't start your registration. Please try again in a moment." },
+        notReady ? 503 : 502,
+      );
+    }
+    // No cookie and no row yet: both come only after the customer opens the link in WhatsApp.
+    return json({ ok: true, link: { queued: true } }, 200);
+  }
 
   if (whatsapp) {
     const wa = getWhatsAppConfig();

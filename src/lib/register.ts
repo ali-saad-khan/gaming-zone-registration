@@ -1,5 +1,5 @@
-import { createHash, randomInt, randomUUID } from "node:crypto";
-import { saveRegistration, SheetsError, startVerification } from "./sheets";
+import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
+import { saveRegistration, SheetsError, startLinkVerification, startVerification } from "./sheets";
 import type { RegistrationInput } from "./validation";
 
 export type RegisterOutcome =
@@ -94,6 +94,33 @@ export async function startWhatsAppRegistration(input: RegistrationInput): Promi
     if (err instanceof SheetsError && err.code === "already_registered") return { status: "already_registered" };
     const reason = err instanceof SheetsError && (err.code === "not_configured" || err.code === "rejected") ? err.code : "unavailable";
     console.error(`[register] start failed: ${reason}`);
+    return { status: "failed", reason };
+  }
+}
+
+export type LinkOutcome =
+  | { status: "queued" }
+  | { status: "already_registered" }
+  | { status: "rate_limited" }
+  | { status: "failed"; reason: "not_configured" | "unavailable" | "rejected" };
+
+/** WhatsApp-link mode: park the registration and queue the message. Nothing is saved until the link is opened. */
+export async function startLinkRegistration(input: RegistrationInput): Promise<LinkOutcome> {
+  try {
+    await startLinkVerification({
+      token: input.clientToken,
+      link: randomBytes(24).toString("base64url"), // 32 characters, unguessable, single use
+      name: input.fullName,
+      phone: input.phone.replace(/\D/g, ""),
+      email: input.email,
+      consent: input.marketingConsent,
+    });
+    return { status: "queued" };
+  } catch (err) {
+    if (err instanceof SheetsError && err.code === "already_registered") return { status: "already_registered" };
+    if (err instanceof SheetsError && err.code === "rate_limited") return { status: "rate_limited" };
+    const reason = err instanceof SheetsError && (err.code === "not_configured" || err.code === "rejected") ? err.code : "unavailable";
+    console.error(`[register] link start failed: ${reason}`);
     return { status: "failed", reason };
   }
 }

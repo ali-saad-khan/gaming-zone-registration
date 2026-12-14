@@ -15,3 +15,6 @@ export const SUCCESS_COOKIE = "reg_ok";
  * (not per IP: many customers share the venue's Wi-Fi address).
  */
 export const statusLimiter = createRateLimiter(400, 10 * 60 * 1000);
+
+/** The page a WhatsApp link opens confirms itself once; this only stops hammering. */
+export const confirmLimiter = createRateLimiter(60, 10 * 60 * 1000);

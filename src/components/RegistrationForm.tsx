@@ -13,9 +13,12 @@ type Verify = { code: string; url: string };
 const POLL_MS = 4000;
 const POLL_FOR_MS = 10 * 60 * 1000; // then a button takes over, so an idle tab does not poll forever
 
-function VerifyStep({ verify, token, onExpired }: { verify: Verify; token: string; onExpired: () => void }) {
+type Mode = "whatsapp-link" | "whatsapp" | "none";
+
+function VerifyStep({ verify, token, onExpired, onFailed, phone }: { verify: Verify | null; token: string; onExpired: () => void; onFailed: () => void; phone: string }) {
   const router = useRouter();
   const [note, setNote] = useState("");
+  const [linkState, setLinkState] = useState<"queued" | "sent">("queued");
   const done = useRef(false);
 
   const check = useCallback(async () => {
@@ -29,13 +32,17 @@ function VerifyStep({ verify, token, onExpired }: { verify: Verify; token: strin
       } else if (data?.state === "expired") {
         done.current = true;
         onExpired();
+      } else if (data?.state === "failed") {
+        done.current = true;
+        onFailed();
       } else {
-        setNote("Not confirmed yet. Send the WhatsApp message, then check again.");
+        if (data?.state === "sent") setLinkState("sent");
+        setNote(verify ? "Not confirmed yet. Send the WhatsApp message, then check again." : "");
       }
     } catch {
       setNote("We couldn't reach the server. Check your connection.");
     }
-  }, [token, router, onExpired]);
+  }, [token, router, onExpired, onFailed, verify]);
 
   useEffect(() => {
     const started = Date.now();
@@ -51,6 +58,38 @@ function VerifyStep({ verify, token, onExpired }: { verify: Verify; token: strin
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [check]);
+
+  if (!verify) {
+    return (
+      <div className="space-y-5" aria-live="polite">
+        <div>
+          <h2 className="text-lg font-semibold text-white">
+            {linkState === "sent" ? "Check your WhatsApp" : "Sending a WhatsApp message…"}
+          </h2>
+          <p className="mt-1 text-sm text-slate-300">
+            {linkState === "sent" ? (
+              <>
+                We sent a message to <strong>{phone}</strong>. Open it and tap the link to finish registering. This page updates by itself.
+              </>
+            ) : (
+              <>We&apos;re sending a confirmation link to <strong>{phone}</strong>. This takes a few seconds.</>
+            )}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void check()}
+          className="w-full rounded-lg border border-violet-400 px-5 py-3 text-sm font-semibold text-violet-200 hover:bg-violet-500/10 focus:outline-none focus:ring-2 focus:ring-violet-400"
+        >
+          I&apos;ve tapped the link, check now
+        </button>
+        <button type="button" onClick={onExpired} className="w-full text-center text-sm text-slate-400 underline hover:text-slate-200">
+          Wrong number? Start again
+        </button>
+        {note && <p className="text-center text-sm text-slate-300">{note}</p>}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5" aria-live="polite">
@@ -83,9 +122,12 @@ function VerifyStep({ verify, token, onExpired }: { verify: Verify; token: strin
   );
 }
 
-export function RegistrationForm({ mode = "none" }: { mode?: "whatsapp" | "none" }) {
-  const whatsapp = mode === "whatsapp";
+export function RegistrationForm({ mode = "none" }: { mode?: Mode }) {
+  const whatsapp = mode === "whatsapp"; // the customer sends us a code (no phone field)
+  const linkMode = mode === "whatsapp-link"; // we send a link to the typed number
   const [verify, setVerify] = useState<Verify | null>(null);
+  const [linkSent, setLinkSent] = useState(false);
+  const [sentTo, setSentTo] = useState("");
   const router = useRouter();
   // One token per form load. It lets the server ignore an accidental second send of the same form.
   const token = useRef<string>("");
@@ -125,9 +167,14 @@ export function RegistrationForm({ mode = "none" }: { mode?: "whatsapp" | "none"
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; fields?: FieldErrors; verify?: Verify } | null;
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; fields?: FieldErrors; verify?: Verify; link?: { queued: boolean } } | null;
       if (res.ok && data?.ok && data.verify) {
         setVerify(data.verify);
+        return;
+      }
+      if (res.ok && data?.ok && data.link) {
+        setSentTo(payload.phone.trim());
+        setLinkSent(true);
         return;
       }
       if (res.ok && data?.ok) {
@@ -145,10 +192,17 @@ export function RegistrationForm({ mode = "none" }: { mode?: "whatsapp" | "none"
   const restart = useCallback(() => {
     token.current = ""; // a fresh code for the next attempt
     setVerify(null);
-    setFormError("Your confirmation code expired. Please submit the form again.");
+    setLinkSent(false);
+    setFormError(linkMode ? "Please check your details and submit the form again." : "Your confirmation code expired. Please submit the form again.");
+  }, [linkMode]);
+
+  const failed = useCallback(() => {
+    token.current = "";
+    setLinkSent(false);
+    setFormError("We couldn't deliver a WhatsApp message to that number. Check the number is right and that it has WhatsApp, then try again.");
   }, []);
 
-  if (verify) return <VerifyStep verify={verify} token={token.current} onExpired={restart} />;
+  if (verify || linkSent) return <VerifyStep verify={verify} token={token.current} onExpired={restart} onFailed={failed} phone={sentTo} />;
 
   return (
     <form onSubmit={onSubmit} noValidate className="space-y-5" aria-describedby={formError ? "form-error" : undefined}>

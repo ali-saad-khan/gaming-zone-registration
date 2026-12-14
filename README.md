@@ -190,20 +190,28 @@ tests/                           Vitest suite (Google is mocked)
 
 ## WhatsApp verification (optional)
 
-Set `VERIFICATION_MODE=whatsapp` and the form stops asking for a phone number. Instead:
+Two modes, chosen with `VERIFICATION_MODE` (default `none`: the typed phone is stored as is).
 
-1. The customer enters name and email. The server parks them in the Apps Script cache under a one-time code (30 minutes). **Nothing is written to the sheet yet.**
-2. The page shows an **Open WhatsApp and send** button: it opens a chat with the zone's number with `VERIFY ABCD-2345` ready to send.
-3. A small bridge on the zone's WhatsApp account (`whatsapp-web-js-bridges/poll-bridge`, `verify.js`) receives the message, reads the sender's **real number from WhatsApp** (WhatsApp now hides it behind an internal ID, which the bridge resolves), and calls `POST /api/whatsapp/verify` with a shared token.
-4. The Apps Script checks the code, checks that the email and number are not registered yet (under its lock), and only then writes the row with the verified number. The bridge answers the customer on WhatsApp, and the registration page, which checks its status every 4 seconds, moves to the thank-you page.
+### `whatsapp-link`: we message the number typed in the form (the customer-friendly flow)
 
-Why this direction (customer messages the zone, not the reverse): the zone never sends unsolicited messages to strangers, which is what gets WhatsApp numbers banned, it costs nothing per verification, and the number is proven by WhatsApp itself rather than typed.
+1. The form asks for **name, phone and email**. The server checks both are unused, then parks the details under a long single-use token. **Nothing is written to the sheet yet.**
+2. A WhatsApp message with a link (`/v/<token>`) is queued for that number. Vercel cannot reach the bridge (it only listens on the server's loopback), so the **bridge pulls** the queue every few seconds from `/api/whatsapp/outbox`, checks the number is on WhatsApp, sends the message **with link preview off** (so nothing fetches the link early), and reports `sent` or `failed` to `/api/whatsapp/ack`.
+3. The registration page shows "Check your WhatsApp" and follows the status. If the number is not on WhatsApp it says so and returns to the form.
+4. The customer taps the link. The page confirms **by itself with a POST** (a link preview or scanner that only fetches the URL cannot confirm anything), the Apps Script re-checks uniqueness under its lock, and only then writes the row with the number the link was sent to. The form page moves on by itself.
 
-Settings: `VERIFICATION_MODE`, `WHATSAPP_NUMBER`, `WHATSAPP_BRIDGE_TOKEN` (here); `VERIFY_URL`, `VERIFY_TOKEN`, `VERIFY_ZONE_NAME` (bridge). The bridge answers only messages of the form `VERIFY <code>`; everything else is ignored.
+Abuse controls, because this form makes your WhatsApp number message whatever number is typed in: at most 3 messages per number per ~6 hours (any spelling of the same number counts together), 150 messages per ~6 hours overall, 30 per hour and 150 per day in the bridge, 3 to 8 seconds between sends, the per-IP limit, and the honeypot. A customer who does not receive the message cannot register until they retry with a working number.
 
-Honest limits:
-- `whatsapp-web.js` is **unofficial**. WhatsApp can restrict a number that uses it, and the linked session can drop and need re-linking. For a paying client's main business number, prefer the official WhatsApp Business Cloud API (same flow, different transport; Meta's pricing and business verification apply) or keep verification off.
-- It needs the bridge running 24/7 on a small server. If the bridge is down, customers see no confirmation; staff can switch `VERIFICATION_MODE` back to `none`.
-- The pending code is held in the Apps Script cache (best-effort). If it is evicted, the page says the code expired and the customer starts again.
-- The customer's number is stored with its country code (`+923001234567`). Uniqueness compares the last 10 digits.
-- Someone with two WhatsApp numbers and two email addresses can still register twice.
+**Read this before using it on a real business number.** `whatsapp-web.js` is unofficial, and a number that sends links to people who never messaged it first is exactly what WhatsApp's spam detection looks for. Bans are possible even at low volume, and a new or low-trust number is at the most risk. Keep the daily caps low, use a dedicated number, and expect to re-link the session occasionally. For a paying client's main number, run the same flow through the **official WhatsApp Business Cloud API** (an approved template message with a URL button): only the bridge's send step changes.
+
+### `whatsapp`: the customer messages us (no unsolicited messages)
+
+The form has no phone field. After submitting, the page shows **Open WhatsApp and send**, which opens a chat with the zone number and `VERIFY ABCD-2345` ready to send. The bridge reads the sender's real number from WhatsApp (it arrives as an internal ID that the bridge resolves), and the portal saves the row with it. It cannot be used to message strangers, which makes it the safer choice for an unofficial bridge.
+
+### Settings and limits
+
+- Portal: `VERIFICATION_MODE`, `WHATSAPP_BRIDGE_TOKEN` (both modes), `WHATSAPP_NUMBER` (`whatsapp` mode only).
+- Bridge: `VERIFY_URL`, `VERIFY_TOKEN`, `VERIFY_ZONE_NAME`, and `VERIFY_OUTBOX=1` for `whatsapp-link`.
+- The bridge must run 24/7. If it is down, customers wait and then see an expiry message; staff can set `VERIFICATION_MODE=none`.
+- Pending registrations live in the Apps Script cache (30 minutes, best-effort). If an entry is evicted the page says it expired and the customer starts again. A message is handed to the bridge once; if the bridge crashes at that moment it is lost and the customer retries.
+- The number is stored with its country code. Uniqueness compares the last 10 digits, and Gmail dots and `+tags` are ignored for email.
+- Someone with two WhatsApp numbers and two email addresses can still register twice. If the owner deletes a row, that person can register again.

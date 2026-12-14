@@ -10,7 +10,7 @@ export type SheetRow = {
   marketingConsent: boolean;
 };
 
-export type SheetsErrorCode = "not_configured" | "unavailable" | "rejected" | "already_registered" | "invalid_code";
+export type SheetsErrorCode = "not_configured" | "unavailable" | "rejected" | "already_registered" | "invalid_code" | "rate_limited";
 
 export class SheetsError extends Error {
   constructor(
@@ -24,7 +24,7 @@ export class SheetsError extends Error {
 
 const TIMEOUT_MS = 10_000;
 // Answers from the script that are final: retrying cannot change them.
-const FINAL_ERRORS = new Set<string>(["already_registered", "invalid_code"]);
+const FINAL_ERRORS = new Set<string>(["already_registered", "invalid_code", "rate_limited"]);
 
 async function post(url: string, body: string): Promise<Response> {
   return fetch(url, {
@@ -106,9 +106,34 @@ export async function completeVerification(code: string, phoneDigits: string): P
   await callScript("verify", { code, phone: phoneDigits });
 }
 
-export type VerificationState = "verified" | "pending" | "expired";
+export type VerificationState = "verified" | "pending" | "queued" | "sent" | "failed" | "expired";
 
 export async function verificationStatus(token: string): Promise<VerificationState> {
   const res = await callScript("status", { token });
-  return res.state === "verified" || res.state === "pending" ? res.state : "expired";
+  const known: string[] = ["verified", "pending", "queued", "sent", "failed"];
+  return typeof res.state === "string" && known.includes(res.state) ? (res.state as VerificationState) : "expired";
+}
+
+// ---- WhatsApp link flow (we message the number typed in the form) --------------------------------
+
+/** Parks the registration under a one-time link token and queues the WhatsApp message. Nothing is written to the sheet. */
+export async function startLinkVerification(input: { token: string; link: string; name: string; phone: string; email: string; consent: boolean }): Promise<void> {
+  await callScript("link_start", input);
+}
+
+export type OutboxItem = { id: string; phone: string; name: string };
+
+/** The bridge takes the queued messages (each is handed out once). */
+export async function popOutbox(): Promise<OutboxItem[]> {
+  const res = await callScript("outbox_pop", {});
+  return Array.isArray(res.items) ? (res.items as OutboxItem[]) : [];
+}
+
+export async function ackOutbox(id: string, status: "sent" | "failed"): Promise<void> {
+  await callScript("outbox_ack", { id, status });
+}
+
+/** The customer opened the link: the row is written with the number the link was sent to. */
+export async function confirmLink(link: string): Promise<void> {
+  await callScript("link_confirm", { link });
 }

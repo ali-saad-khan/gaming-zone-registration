@@ -4,7 +4,8 @@
  * Bound to the Google Sheet (Extensions > Apps Script). Deployed as a Web app that runs as
  * the sheet owner. The Next.js server is the only caller and must send SHARED_SECRET.
  *
- * Actions (JSON body field "action", default "register"): register, start, verify, status.
+ * Actions (JSON body field "action", default "register"): register, start, verify, status,
+ * link_start, outbox_pop, outbox_ack, link_confirm.
  *
  * Script Properties (Project Settings > Script properties):
  *   SHARED_SECRET  long random string, identical to APPS_SCRIPT_SECRET on Vercel
@@ -149,11 +150,93 @@ function status_(body) {
   if (!/^[0-9a-f-]{36}$/i.test(token)) return { ok: false, error: 'bad_request' };
   var cache = CacheService.getScriptCache();
   if (cache.get('done:' + token)) return { ok: true, state: 'verified' };
+  var st = cache.get('st:' + token); // link flow: queued | sent | failed
+  if (st) return { ok: true, state: st };
   if (cache.get('tok:' + token)) return { ok: true, state: 'pending' };
   return { ok: true, state: 'expired' };
 }
 
-var ACTIONS = { register: register_, start: start_, verify: verify_, status: status_ };
+
+// --- WhatsApp LINK verification: we message the number the customer typed ------------------------
+// Flow: link_start (park details + queue a message) -> the bridge pulls it with outbox_pop and reports
+// outbox_ack -> the customer opens the link -> link_confirm writes the row.
+var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var LINK_RE = /^[A-Za-z0-9_-]{32,64}$/;
+var SEND_LIMIT_PER_NUMBER = 3; // messages per number per ~6 hours (the cache's longest lifetime)
+var SEND_LIMIT_TOTAL = 150;    // messages per ~6 hours, all numbers together
+var QUEUE_MAX = 50;
+
+// Counts one use of a limit. Returns false when the limit is already reached.
+function bump_(cache, key, limit) {
+  var n = parseInt(cache.get(key) || '0', 10);
+  if (n >= limit) return false;
+  cache.put(key, String(n + 1), DEDUPE_SECONDS);
+  return true;
+}
+
+function linkStart_(body) {
+  var client = String(body.token || ''), link = String(body.link || '');
+  var digits = String(body.phone || '').replace(/\D/g, '');
+  if (!UUID_RE.test(client) || !LINK_RE.test(link) || !body.name || !body.email || digits.length < 7 || digits.length > 15) return { ok: false, error: 'bad_request' };
+  var cache = CacheService.getScriptCache();
+  if (cache.get('tok:' + client)) return { ok: true, state: cache.get('st:' + client) || 'queued' }; // same form sent twice: no second message
+  if (alreadyRegistered_(getSheet_(), '+' + digits, String(body.email))) return { ok: false, error: 'already_registered' };
+  // Abuse guard: this form makes our WhatsApp number message whatever number is typed into it.
+  if (!bump_(cache, 'cnt:n:' + phoneKey_(digits), SEND_LIMIT_PER_NUMBER) || !bump_(cache, 'cnt:all', SEND_LIMIT_TOTAL)) return { ok: false, error: 'rate_limited' };
+  var queue = JSON.parse(cache.get('outq') || '[]');
+  if (queue.length >= QUEUE_MAX) return { ok: false, error: 'busy' };
+  cache.put('lpend:' + link, JSON.stringify({ client: client, name: String(body.name), phone: digits, email: String(body.email), consent: !!body.consent }), PENDING_SECONDS);
+  cache.put('tok:' + client, link, PENDING_SECONDS);
+  cache.put('st:' + client, 'queued', PENDING_SECONDS);
+  queue.push({ id: link, phone: digits, name: String(body.name).split(' ')[0] });
+  cache.put('outq', JSON.stringify(queue), PENDING_SECONDS);
+  return { ok: true, state: 'queued' };
+}
+
+// The bridge takes up to 5 queued messages at a time. Each is handed out once.
+function outboxPop_() {
+  var cache = CacheService.getScriptCache();
+  var queue = JSON.parse(cache.get('outq') || '[]');
+  var take = queue.slice(0, 5), rest = queue.slice(5);
+  if (rest.length) cache.put('outq', JSON.stringify(rest), PENDING_SECONDS); else cache.remove('outq');
+  // Skip entries whose registration has already expired: their link would be dead.
+  return { ok: true, items: take.filter(function (it) { return cache.get('lpend:' + it.id); }) };
+}
+
+function outboxAck_(body) {
+  var id = String(body.id || ''), status = String(body.status || '');
+  if (!LINK_RE.test(id) || (status !== 'sent' && status !== 'failed')) return { ok: false, error: 'bad_request' };
+  var cache = CacheService.getScriptCache();
+  var raw = cache.get('lpend:' + id);
+  if (!raw) return { ok: true };
+  var pend = JSON.parse(raw);
+  cache.put('st:' + pend.client, status, PENDING_SECONDS);
+  if (status === 'failed') { cache.remove('lpend:' + id); cache.remove('tok:' + pend.client); } // the form must be submitted again
+  return { ok: true };
+}
+
+// The customer opened the link on their phone: write the row with the number the link was sent to.
+function linkConfirm_(body) {
+  var link = String(body.link || '');
+  if (!LINK_RE.test(link)) return { ok: false, error: 'bad_request' };
+  var cache = CacheService.getScriptCache();
+  var raw = cache.get('lpend:' + link);
+  if (!raw) return cache.get('lused:' + link) ? { ok: true } : { ok: false, error: 'invalid_code' }; // opened twice: still a success
+  var pend = JSON.parse(raw);
+  var phone = '+' + pend.phone;
+  var sheet = getSheet_();
+  if (alreadyRegistered_(sheet, phone, pend.email)) {
+    cache.remove('lpend:' + link); cache.remove('tok:' + pend.client);
+    return { ok: false, error: 'already_registered' };
+  }
+  appendRegistration_(sheet, [Utilities.getUuid(), new Date().toISOString(), pend.name, phone, pend.email, pend.consent ? 'Yes' : 'No'].map(neutralize_));
+  cache.remove('lpend:' + link);
+  cache.put('done:' + pend.client, '1', DONE_SECONDS);
+  cache.put('lused:' + link, '1', DONE_SECONDS);
+  return { ok: true };
+}
+
+var ACTIONS = { register: register_, start: start_, verify: verify_, status: status_, link_start: linkStart_, outbox_pop: outboxPop_, outbox_ack: outboxAck_, link_confirm: linkConfirm_ };
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
@@ -162,6 +245,7 @@ function doPost(e) {
     var secret = PropertiesService.getScriptProperties().getProperty('SHARED_SECRET');
     if (!secret || !safeEqual_(String(body.secret || ''), secret)) return json_({ ok: false, error: 'unauthorized' });
 
+    if (body.action === 'outbox_pop' && !CacheService.getScriptCache().get('outq')) return json_({ ok: true, items: [] }); // idle poll: no lock needed
     var handler = ACTIONS[String(body.action || 'register')];
     if (!handler) return json_({ ok: false, error: 'bad_request' });
     // Status checks only read the cache, so they do not wait behind writers.
