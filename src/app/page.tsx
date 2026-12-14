@@ -1,6 +1,9 @@
 import { Logo } from "@/components/Logo";
 import { RegistrationForm } from "@/components/RegistrationForm";
-import { ZONE_NAME } from "@/lib/config";
+import { verificationMode, ZONE_NAME } from "@/lib/config";
+
+// The verification mode is read at request time, so changing the env var needs no rebuild.
+export const dynamic = "force-dynamic";
 
 export default function Home() {
   return (
@@ -14,7 +17,7 @@ export default function Home() {
       </header>
       <section className="rounded-2xl border border-edge bg-panel/80 p-6 shadow-glow backdrop-blur">
         <p className="mb-5 text-sm text-slate-300">Join in 20 seconds. Fill in your details and you&apos;re registered.</p>
-        <RegistrationForm />
+        <RegistrationForm mode={verificationMode()} />
       </section>
       <p className="mt-4 text-center text-xs text-slate-400">
         We only use these details for {ZONE_NAME}. Your information is never shown on this page.

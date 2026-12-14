@@ -10,9 +10,11 @@ export type SheetRow = {
   marketingConsent: boolean;
 };
 
+export type SheetsErrorCode = "not_configured" | "unavailable" | "rejected" | "already_registered" | "invalid_code";
+
 export class SheetsError extends Error {
   constructor(
-    public readonly code: "not_configured" | "unavailable" | "rejected" | "already_registered",
+    public readonly code: SheetsErrorCode,
     message: string,
   ) {
     super(message);
@@ -21,6 +23,8 @@ export class SheetsError extends Error {
 }
 
 const TIMEOUT_MS = 10_000;
+// Answers from the script that are final: retrying cannot change them.
+const FINAL_ERRORS = new Set<string>(["already_registered", "invalid_code"]);
 
 async function post(url: string, body: string): Promise<Response> {
   return fetch(url, {
@@ -34,27 +38,15 @@ async function post(url: string, body: string): Promise<Response> {
 }
 
 /**
- * Appends one row, unless the sheet already holds the same email or phone number
- * (then it throws SheetsError "already_registered" and writes nothing). `dedupeKey` lets the Apps Script ignore a retried request, so the one
- * automatic retry below can never create a second row.
+ * Calls one Apps Script action, with one automatic retry for a temporary failure.
+ * The retry is safe: writes carry a dedupe key / one-time code the script remembers.
  * Never logs or includes personal data in an error message.
  */
-export async function saveRegistration(row: SheetRow, dedupeKey: string): Promise<void> {
+async function callScript(action: string, fields: Record<string, unknown>): Promise<Record<string, unknown>> {
   const config = getSheetsConfig();
   if (!config) throw new SheetsError("not_configured", "Google integration is not configured");
 
-  const body = JSON.stringify({
-    secret: config.secret,
-    dedupeKey,
-    row: [
-      row.submissionId,
-      row.submittedAtUtc,
-      neutralizeFormula(row.fullName),
-      sanitizePhone(row.phone),
-      neutralizeFormula(row.email),
-      row.marketingConsent ? "Yes" : "No",
-    ],
-  });
+  const body = JSON.stringify({ secret: config.secret, action, ...fields });
 
   let lastFailure: SheetsError | undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -65,21 +57,58 @@ export async function saveRegistration(row: SheetRow, dedupeKey: string): Promis
         continue;
       }
       if (!res.ok) throw new SheetsError("rejected", `Apps Script returned HTTP ${res.status}`);
-      const json = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
-      if (json?.ok === true) return;
-      // The script answered but did not confirm the write (wrong secret, bad payload, lock timeout...).
-      if (json?.error === "already_registered") {
-        throw new SheetsError("already_registered", "Email or phone number is already on the sheet");
+      const json = (await res.json().catch(() => null)) as ({ ok?: boolean; error?: string } & Record<string, unknown>) | null;
+      if (json?.ok === true) return json;
+      if (json?.error && FINAL_ERRORS.has(json.error)) {
+        throw new SheetsError(json.error as SheetsErrorCode, `Apps Script answered ${json.error}`);
       }
+      // The script answered but did not confirm (wrong secret, bad payload, lock timeout...).
       if (json?.error === "busy") {
         lastFailure = new SheetsError("unavailable", "Sheet is busy");
         continue;
       }
-      throw new SheetsError("rejected", `Apps Script rejected the write${json?.error ? `: ${json.error}` : ""}`);
+      throw new SheetsError("rejected", `Apps Script rejected the call${json?.error ? `: ${json.error}` : ""}`);
     } catch (err) {
-      if (err instanceof SheetsError && (err.code === "rejected" || err.code === "already_registered")) throw err;
+      if (err instanceof SheetsError && err.code !== "unavailable") throw err;
       lastFailure = new SheetsError("unavailable", "Could not reach Apps Script");
     }
   }
   throw lastFailure ?? new SheetsError("unavailable", "Could not reach Apps Script");
+}
+
+/**
+ * Appends one row, unless the sheet already holds the same email or phone number
+ * (then it throws SheetsError "already_registered" and writes nothing).
+ * `dedupeKey` lets the script ignore a retried request.
+ */
+export async function saveRegistration(row: SheetRow, dedupeKey: string): Promise<void> {
+  await callScript("register", {
+    dedupeKey,
+    row: [
+      row.submissionId,
+      row.submittedAtUtc,
+      neutralizeFormula(row.fullName),
+      sanitizePhone(row.phone),
+      neutralizeFormula(row.email),
+      row.marketingConsent ? "Yes" : "No",
+    ],
+  });
+}
+
+/** WhatsApp mode, step 1: park the details under a one-time code. Nothing is written to the sheet yet. */
+export async function startVerification(input: { token: string; code: string; name: string; email: string; consent: boolean }): Promise<string> {
+  const res = await callScript("start", input);
+  return typeof res.code === "string" ? res.code : input.code;
+}
+
+/** WhatsApp mode, step 2 (called for the bridge): the sender's real number proves the code; the row is written. */
+export async function completeVerification(code: string, phoneDigits: string): Promise<void> {
+  await callScript("verify", { code, phone: phoneDigits });
+}
+
+export type VerificationState = "verified" | "pending" | "expired";
+
+export async function verificationStatus(token: string): Promise<VerificationState> {
+  const res = await callScript("status", { token });
+  return res.state === "verified" || res.state === "pending" ? res.state : "expired";
 }

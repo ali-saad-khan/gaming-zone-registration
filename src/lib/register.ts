@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "crypto";
-import { saveRegistration, SheetsError } from "./sheets";
+import { createHash, randomInt, randomUUID } from "node:crypto";
+import { saveRegistration, SheetsError, startVerification } from "./sheets";
 import type { RegistrationInput } from "./validation";
 
 export type RegisterOutcome =
@@ -53,7 +53,7 @@ export async function registerCustomer(input: RegistrationInput, now = new Date(
       return { status: "saved" };
     } catch (err) {
       if (err instanceof SheetsError && err.code === "already_registered") return { status: "already_registered" };
-      const reason = err instanceof SheetsError && err.code !== "already_registered" ? err.code : "unavailable";
+      const reason = err instanceof SheetsError && (err.code === "not_configured" || err.code === "rejected") ? err.code : "unavailable";
       // Log the failure category only. Never log names, phones or emails.
       console.error(`[register] save failed: ${reason}`);
       return { status: "failed", reason };
@@ -63,4 +63,37 @@ export async function registerCustomer(input: RegistrationInput, now = new Date(
   })();
   inFlight.set(tokenKey, work);
   return work;
+}
+
+// Unambiguous characters only (no 0/O, 1/I/L), so a code is easy to read aloud and retype.
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+export function newVerificationCode(): string {
+  const pick = () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+  const part = () => Array.from({ length: 4 }, pick).join("");
+  return `${part()}-${part()}`;
+}
+
+export type StartOutcome =
+  | { status: "pending"; code: string }
+  | { status: "already_registered" }
+  | { status: "failed"; reason: "not_configured" | "unavailable" | "rejected" };
+
+/** WhatsApp mode: nothing is saved until the customer's WhatsApp message arrives. */
+export async function startWhatsAppRegistration(input: RegistrationInput): Promise<StartOutcome> {
+  try {
+    const code = await startVerification({
+      token: input.clientToken,
+      code: newVerificationCode(),
+      name: input.fullName,
+      email: input.email,
+      consent: input.marketingConsent,
+    });
+    return { status: "pending", code };
+  } catch (err) {
+    if (err instanceof SheetsError && err.code === "already_registered") return { status: "already_registered" };
+    const reason = err instanceof SheetsError && (err.code === "not_configured" || err.code === "rejected") ? err.code : "unavailable";
+    console.error(`[register] start failed: ${reason}`);
+    return { status: "failed", reason };
+  }
 }

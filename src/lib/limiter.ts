@@ -9,3 +9,9 @@ export const registrationLimiter = createRateLimiter(REGISTRATION_LIMIT, 10 * 60
 
 /** Cookie set by /api/register only after the row is saved. Holds no personal data. */
 export const SUCCESS_COOKIE = "reg_ok";
+
+/**
+ * The registration page checks its status every few seconds, so it is limited per form token
+ * (not per IP: many customers share the venue's Wi-Fi address).
+ */
+export const statusLimiter = createRateLimiter(400, 10 * 60 * 1000);

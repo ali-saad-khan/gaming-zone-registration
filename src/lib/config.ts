@@ -17,3 +17,18 @@ export function getSheetsConfig(): { url: string; secret: string } | null {
   if (!url || !secret) return null;
   return { url, secret };
 }
+
+export type VerificationMode = "whatsapp" | "none";
+
+/** "whatsapp": the customer proves their number by sending a code to the zone's WhatsApp. "none": a typed phone number is stored as is. */
+export function verificationMode(): VerificationMode {
+  return process.env.VERIFICATION_MODE?.trim().toLowerCase() === "whatsapp" ? "whatsapp" : "none";
+}
+
+/** Server-only. The zone's WhatsApp number (digits, with country code) and the token the bridge must send. */
+export function getWhatsAppConfig(): { number: string; bridgeToken: string } | null {
+  const number = (process.env.WHATSAPP_NUMBER ?? "").replace(/\D/g, "");
+  const bridgeToken = process.env.WHATSAPP_BRIDGE_TOKEN?.trim() ?? "";
+  if (number.length < 7 || number.length > 15 || bridgeToken.length < 32) return null;
+  return { number, bridgeToken };
+}

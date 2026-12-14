@@ -187,3 +187,23 @@ apps-script/Code.gs              paste into the Google Sheet's Apps Script
 scripts/generate-qr.mjs          print-ready QR generator
 tests/                           Vitest suite (Google is mocked)
 ```
+
+## WhatsApp verification (optional)
+
+Set `VERIFICATION_MODE=whatsapp` and the form stops asking for a phone number. Instead:
+
+1. The customer enters name and email. The server parks them in the Apps Script cache under a one-time code (30 minutes). **Nothing is written to the sheet yet.**
+2. The page shows an **Open WhatsApp and send** button: it opens a chat with the zone's number with `VERIFY ABCD-2345` ready to send.
+3. A small bridge on the zone's WhatsApp account (`whatsapp-web-js-bridges/poll-bridge`, `verify.js`) receives the message, reads the sender's **real number from WhatsApp** (WhatsApp now hides it behind an internal ID, which the bridge resolves), and calls `POST /api/whatsapp/verify` with a shared token.
+4. The Apps Script checks the code, checks that the email and number are not registered yet (under its lock), and only then writes the row with the verified number. The bridge answers the customer on WhatsApp, and the registration page, which checks its status every 4 seconds, moves to the thank-you page.
+
+Why this direction (customer messages the zone, not the reverse): the zone never sends unsolicited messages to strangers, which is what gets WhatsApp numbers banned, it costs nothing per verification, and the number is proven by WhatsApp itself rather than typed.
+
+Settings: `VERIFICATION_MODE`, `WHATSAPP_NUMBER`, `WHATSAPP_BRIDGE_TOKEN` (here); `VERIFY_URL`, `VERIFY_TOKEN`, `VERIFY_ZONE_NAME` (bridge). The bridge answers only messages of the form `VERIFY <code>`; everything else is ignored.
+
+Honest limits:
+- `whatsapp-web.js` is **unofficial**. WhatsApp can restrict a number that uses it, and the linked session can drop and need re-linking. For a paying client's main business number, prefer the official WhatsApp Business Cloud API (same flow, different transport; Meta's pricing and business verification apply) or keep verification off.
+- It needs the bridge running 24/7 on a small server. If the bridge is down, customers see no confirmation; staff can switch `VERIFICATION_MODE` back to `none`.
+- The pending code is held in the Apps Script cache (best-effort). If it is evicted, the page says the code expired and the customer starts again.
+- The customer's number is stored with its country code (`+923001234567`). Uniqueness compares the last 10 digits.
+- Someone with two WhatsApp numbers and two email addresses can still register twice.

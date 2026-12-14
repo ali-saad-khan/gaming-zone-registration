@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { validateRegistration, type FieldErrors } from "@/lib/validation";
 
@@ -8,7 +8,84 @@ const inputClass =
   "mt-1 block w-full rounded-lg border border-edge bg-ink px-4 py-3 text-base text-white placeholder:text-slate-500 " +
   "focus:border-violet-400 focus:outline-none focus:ring-2 focus:ring-violet-400 aria-[invalid=true]:border-rose-400";
 
-export function RegistrationForm() {
+type Verify = { code: string; url: string };
+
+const POLL_MS = 4000;
+const POLL_FOR_MS = 10 * 60 * 1000; // then a button takes over, so an idle tab does not poll forever
+
+function VerifyStep({ verify, token, onExpired }: { verify: Verify; token: string; onExpired: () => void }) {
+  const router = useRouter();
+  const [note, setNote] = useState("");
+  const done = useRef(false);
+
+  const check = useCallback(async () => {
+    if (done.current) return;
+    try {
+      const res = await fetch(`/api/register/status?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+      const data = (await res.json().catch(() => null)) as { state?: string } | null;
+      if (data?.state === "verified") {
+        done.current = true;
+        router.push("/thank-you");
+      } else if (data?.state === "expired") {
+        done.current = true;
+        onExpired();
+      } else {
+        setNote("Not confirmed yet. Send the WhatsApp message, then check again.");
+      }
+    } catch {
+      setNote("We couldn't reach the server. Check your connection.");
+    }
+  }, [token, router, onExpired]);
+
+  useEffect(() => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - started > POLL_FOR_MS) clearInterval(timer);
+      else void check();
+    }, POLL_MS);
+    // Coming back from WhatsApp: check straight away instead of waiting for the next tick.
+    const onVisible = () => document.visibilityState === "visible" && void check();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [check]);
+
+  return (
+    <div className="space-y-5" aria-live="polite">
+      <div>
+        <h2 className="text-lg font-semibold text-white">One last step: confirm your WhatsApp number</h2>
+        <p className="mt-1 text-sm text-slate-300">
+          Tap the button. WhatsApp opens with a message ready to send. Press <strong>Send</strong> and you&apos;re registered. Nothing is saved until you do.
+        </p>
+      </div>
+      <a
+        href={verify.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="block w-full rounded-lg bg-emerald-400 px-5 py-3.5 text-center text-base font-semibold text-ink shadow-glow transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-panel"
+      >
+        Open WhatsApp and send
+      </a>
+      <p className="text-center text-xs text-slate-400">
+        Your code: <span className="font-mono text-slate-200">{verify.code}</span> (valid for 30 minutes)
+      </p>
+      <button
+        type="button"
+        onClick={() => void check()}
+        className="w-full rounded-lg border border-violet-400 px-5 py-3 text-sm font-semibold text-violet-200 hover:bg-violet-500/10 focus:outline-none focus:ring-2 focus:ring-violet-400"
+      >
+        I&apos;ve sent it, check now
+      </button>
+      {note && <p className="text-center text-sm text-slate-300">{note}</p>}
+    </div>
+  );
+}
+
+export function RegistrationForm({ mode = "none" }: { mode?: "whatsapp" | "none" }) {
+  const whatsapp = mode === "whatsapp";
+  const [verify, setVerify] = useState<Verify | null>(null);
   const router = useRouter();
   // One token per form load. It lets the server ignore an accidental second send of the same form.
   const token = useRef<string>("");
@@ -31,7 +108,7 @@ export function RegistrationForm() {
       website: String(form.get("website") ?? ""), // honeypot
     };
 
-    const check = validateRegistration(payload);
+    const check = validateRegistration(payload, { requirePhone: !whatsapp });
     if (!check.ok) {
       setErrors(check.errors);
       setFormError("");
@@ -48,7 +125,11 @@ export function RegistrationForm() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; fields?: FieldErrors } | null;
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; fields?: FieldErrors; verify?: Verify } | null;
+      if (res.ok && data?.ok && data.verify) {
+        setVerify(data.verify);
+        return;
+      }
       if (res.ok && data?.ok) {
         router.push("/thank-you");
         return; // keep the button disabled while navigating
@@ -60,6 +141,14 @@ export function RegistrationForm() {
     }
     setSubmitting(false);
   }
+
+  const restart = useCallback(() => {
+    token.current = ""; // a fresh code for the next attempt
+    setVerify(null);
+    setFormError("Your confirmation code expired. Please submit the form again.");
+  }, []);
+
+  if (verify) return <VerifyStep verify={verify} token={token.current} onExpired={restart} />;
 
   return (
     <form onSubmit={onSubmit} noValidate className="space-y-5" aria-describedby={formError ? "form-error" : undefined}>
@@ -82,6 +171,11 @@ export function RegistrationForm() {
         {errors.fullName && <p id="err-fullName" className="mt-1 text-sm text-rose-300">{errors.fullName}</p>}
       </div>
 
+      {whatsapp ? (
+        <p className="rounded-lg border border-edge bg-ink/60 px-4 py-3 text-sm text-slate-300">
+          We confirm your phone number on WhatsApp in the next step, so there&apos;s nothing to type here.
+        </p>
+      ) : (
       <div>
         <label htmlFor="field-phone" className="block text-sm font-medium text-slate-200">
           Phone number
@@ -101,6 +195,7 @@ export function RegistrationForm() {
         />
         {errors.phone && <p id="err-phone" className="mt-1 text-sm text-rose-300">{errors.phone}</p>}
       </div>
+      )}
 
       <div>
         <label htmlFor="field-email" className="block text-sm font-medium text-slate-200">

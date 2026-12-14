@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { LIMITS } from "@/lib/config";
+import { getWhatsAppConfig, LIMITS, verificationMode } from "@/lib/config";
 import { registrationLimiter, SUCCESS_COOKIE } from "@/lib/limiter";
-import { registerCustomer } from "@/lib/register";
+import { registerCustomer, startWhatsAppRegistration } from "@/lib/register";
 import { validateRegistration } from "@/lib/validation";
 
 export const runtime = "nodejs";
@@ -56,16 +56,37 @@ export async function POST(req: Request) {
     return json({ ok: true }, 200);
   }
 
-  const result = validateRegistration(payload);
+  const whatsapp = verificationMode() === "whatsapp";
+  const result = validateRegistration(payload, { requirePhone: !whatsapp });
   if (!result.ok) return json({ ok: false, error: "Please check the highlighted fields.", fields: result.errors }, 400);
 
-  const outcome = await registerCustomer(result.data);
-  if (outcome.status === "already_registered") {
+  const ALREADY = {
+    ok: false,
+    code: "already_registered",
+    error: "This phone number or email address is already registered. Each person can register once.",
+  };
+
+  if (whatsapp) {
+    const wa = getWhatsAppConfig();
+    if (!wa) return json({ ok: false, error: "Registration is not available right now. Please ask a member of staff." }, 503);
+    const started = await startWhatsAppRegistration(result.data);
+    if (started.status === "already_registered") return json(ALREADY, 409);
+    if (started.status === "failed") {
+      const notReady = started.reason === "not_configured";
+      return json(
+        { ok: false, error: notReady ? "Registration is not available right now. Please ask a member of staff." : "We couldn't start your registration. Please try again in a moment." },
+        notReady ? 503 : 502,
+      );
+    }
+    // No cookie and no row yet: both come only after the WhatsApp message is verified.
     return json(
-      { ok: false, code: "already_registered", error: "This phone number or email address is already registered. Each person can register once." },
-      409,
+      { ok: true, verify: { code: started.code, url: `https://wa.me/${wa.number}?text=${encodeURIComponent(`VERIFY ${started.code}`)}` } },
+      200,
     );
   }
+
+  const outcome = await registerCustomer(result.data);
+  if (outcome.status === "already_registered") return json(ALREADY, 409);
   if (outcome.status === "failed") {
     const notReady = outcome.reason === "not_configured";
     return json(

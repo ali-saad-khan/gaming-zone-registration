@@ -4,6 +4,8 @@
  * Bound to the Google Sheet (Extensions > Apps Script). Deployed as a Web app that runs as
  * the sheet owner. The Next.js server is the only caller and must send SHARED_SECRET.
  *
+ * Actions (JSON body field "action", default "register"): register, start, verify, status.
+ *
  * Script Properties (Project Settings > Script properties):
  *   SHARED_SECRET  long random string, identical to APPS_SCRIPT_SECRET on Vercel
  *   SHEET_NAME     optional, defaults to "Registrations"
@@ -77,6 +79,82 @@ function getSheet_() {
   return sheet;
 }
 
+function appendRegistration_(sheet, values) {
+  var target = sheet.getLastRow() + 1;
+  sheet.getRange(target, 1, 1, HEADERS.length).setNumberFormat('@').setValues([values]);
+  SpreadsheetApp.flush();
+}
+
+// action "register": the form already collected a phone number (no WhatsApp verification).
+function register_(body) {
+  var row = body.row;
+  var dedupeKey = String(body.dedupeKey || '');
+  if (!Array.isArray(row) || row.length !== HEADERS.length || !dedupeKey) return { ok: false, error: 'bad_request' };
+  var cache = CacheService.getScriptCache();
+  var cacheKey = 'reg:' + dedupeKey;
+  if (cache.get(cacheKey)) return { ok: true, duplicate: true }; // a retried request: already saved
+  var sheet = getSheet_();
+  // Checked while holding the lock, so two simultaneous submissions cannot both pass.
+  if (alreadyRegistered_(sheet, row[3], row[4])) return { ok: false, error: 'already_registered' };
+  appendRegistration_(sheet, row.map(neutralize_));
+  cache.put(cacheKey, '1', DEDUPE_SECONDS);
+  return { ok: true };
+}
+
+// --- WhatsApp verification: pending registrations live in the script cache for 30 minutes ---------
+var PENDING_SECONDS = 30 * 60;
+var DONE_SECONDS = 10 * 60;
+
+// action "start": remember name/email/consent under a one-time code. The row is NOT written yet.
+function start_(body) {
+  var token = String(body.token || ''), code = String(body.code || '');
+  if (!/^[0-9a-f-]{36}$/i.test(token) || !/^[A-Z0-9-]{6,16}$/.test(code) || !body.name || !body.email) return { ok: false, error: 'bad_request' };
+  var cache = CacheService.getScriptCache();
+  var existing = cache.get('tok:' + token);
+  if (existing) return { ok: true, code: existing }; // the same form sent twice keeps the same code
+  if (alreadyRegistered_(getSheet_(), '', String(body.email))) return { ok: false, error: 'already_registered' };
+  cache.put('pend:' + code, JSON.stringify({ token: token, name: String(body.name), email: String(body.email), consent: !!body.consent }), PENDING_SECONDS);
+  cache.put('tok:' + token, code, PENDING_SECONDS);
+  return { ok: true, code: code };
+}
+
+// action "verify": called by the WhatsApp bridge with the sender's real number. Writes the row.
+function verify_(body) {
+  var code = String(body.code || '').toUpperCase(), digits = String(body.phone || '').replace(/\D/g, '');
+  if (!/^[A-Z0-9-]{6,16}$/.test(code) || digits.length < 7 || digits.length > 15) return { ok: false, error: 'bad_request' };
+  var cache = CacheService.getScriptCache();
+  var raw = cache.get('pend:' + code);
+  if (!raw) {
+    // The bridge retried after a successful write whose reply was lost: report success again.
+    if (cache.get('used:' + code) === phoneKey_(digits)) return { ok: true };
+    return { ok: false, error: 'invalid_code' };
+  }
+  var pend = JSON.parse(raw);
+  var phone = '+' + digits;
+  var sheet = getSheet_();
+  if (alreadyRegistered_(sheet, phone, pend.email)) {
+    cache.remove('pend:' + code); cache.remove('tok:' + pend.token);
+    return { ok: false, error: 'already_registered' };
+  }
+  appendRegistration_(sheet, [Utilities.getUuid(), new Date().toISOString(), pend.name, phone, pend.email, pend.consent ? 'Yes' : 'No'].map(neutralize_));
+  cache.remove('pend:' + code);
+  cache.put('done:' + pend.token, '1', DONE_SECONDS);
+  cache.put('used:' + code, phoneKey_(digits), DONE_SECONDS);
+  return { ok: true };
+}
+
+// action "status": the registration page asks whether its code has been verified yet.
+function status_(body) {
+  var token = String(body.token || '');
+  if (!/^[0-9a-f-]{36}$/i.test(token)) return { ok: false, error: 'bad_request' };
+  var cache = CacheService.getScriptCache();
+  if (cache.get('done:' + token)) return { ok: true, state: 'verified' };
+  if (cache.get('tok:' + token)) return { ok: true, state: 'pending' };
+  return { ok: true, state: 'expired' };
+}
+
+var ACTIONS = { register: register_, start: start_, verify: verify_, status: status_ };
+
 function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
@@ -84,25 +162,11 @@ function doPost(e) {
     var secret = PropertiesService.getScriptProperties().getProperty('SHARED_SECRET');
     if (!secret || !safeEqual_(String(body.secret || ''), secret)) return json_({ ok: false, error: 'unauthorized' });
 
-    var row = body.row;
-    var dedupeKey = String(body.dedupeKey || '');
-    if (!Array.isArray(row) || row.length !== HEADERS.length || !dedupeKey) return json_({ ok: false, error: 'bad_request' });
-
-    if (!lock.tryLock(10000)) return json_({ ok: false, error: 'busy' });
-
-    var cache = CacheService.getScriptCache();
-    var cacheKey = 'reg:' + dedupeKey;
-    if (cache.get(cacheKey)) return json_({ ok: true, duplicate: true }); // a retried request: already saved
-
-    var values = row.map(neutralize_);
-    var sheet = getSheet_();
-    // Checked while holding the lock, so two simultaneous submissions cannot both pass.
-    if (alreadyRegistered_(sheet, row[3], row[4])) return json_({ ok: false, error: 'already_registered' });
-    var target = sheet.getLastRow() + 1;
-    sheet.getRange(target, 1, 1, HEADERS.length).setNumberFormat('@').setValues([values]);
-    SpreadsheetApp.flush();
-    cache.put(cacheKey, '1', DEDUPE_SECONDS);
-    return json_({ ok: true });
+    var handler = ACTIONS[String(body.action || 'register')];
+    if (!handler) return json_({ ok: false, error: 'bad_request' });
+    // Status checks only read the cache, so they do not wait behind writers.
+    if (body.action !== 'status' && !lock.tryLock(10000)) return json_({ ok: false, error: 'busy' });
+    return json_(handler(body));
   } catch (err) {
     return json_({ ok: false, error: 'server_error' }); // never echo internals back
   } finally {
