@@ -32,14 +32,14 @@ describe("POST /api/register", () => {
     expect(sent.row).toHaveLength(6);
     expect(sent.row[0]).toMatch(/^[0-9a-f-]{36}$/); // submission id generated server-side
     expect(sent.row[1]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/); // UTC
-    expect(sent.row.slice(2)).toEqual(["Alex Morgan", "+15551234567", "alex@example.com", "Yes"]);
+    expect(sent.row.slice(2)).toEqual(["Alex Morgan", "+923001234567", "alex@example.com", "Yes"]);
   });
 
   it("never puts personal data in the response body", async () => {
     mockAppsScript();
     const res = await POST(jsonRequest(validBody()));
     const text = await res.text();
-    expect(text).not.toMatch(/Alex|555|example\.com/);
+    expect(text).not.toMatch(/Alex|0300|923001234567|example\.com/);
   });
 
   it("returns field errors and does not call Google for invalid input", async () => {
@@ -97,7 +97,7 @@ describe("POST /api/register", () => {
     const text = await res.text();
     expect(text).not.toMatch(/test-secret|boom|Alex|stack|script\.google/);
     const logged = JSON.stringify((console.error as unknown as { mock: { calls: unknown[] } }).mock.calls);
-    expect(logged).not.toMatch(/test-secret|Alex|555|example\.com|boom/);
+    expect(logged).not.toMatch(/test-secret|Alex|0300|923001234567|example\.com|boom/);
   });
 
   it("answers 503 and saves nothing when the integration is not configured", async () => {
@@ -151,7 +151,7 @@ describe("POST /api/register", () => {
     mockAppsScript();
     const statuses: number[] = [];
     for (let i = 0; i < REGISTRATION_LIMIT + 2; i++) {
-      statuses.push((await POST(jsonRequest(validBody({ email: `u${i}@example.com`, phone: `+1555000${1000 + i}` })))).status);
+      statuses.push((await POST(jsonRequest(validBody({ email: `u${i}@example.com`, phone: `0300${1000000 + i}` })))).status);
     }
     expect(statuses.slice(0, REGISTRATION_LIMIT).every((s) => s === 200)).toBe(true);
     expect(statuses.slice(REGISTRATION_LIMIT)).toEqual([429, 429]);

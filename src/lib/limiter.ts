@@ -16,5 +16,5 @@ export const SUCCESS_COOKIE = "reg_ok";
  */
 export const statusLimiter = createRateLimiter(400, 10 * 60 * 1000);
 
-/** The page a WhatsApp link opens confirms itself once; this only stops hammering. */
-export const confirmLimiter = createRateLimiter(60, 10 * 60 * 1000);
+/** Code entry and resend are limited per form token (the code itself is also limited to 5 tries in the script). */
+export const otpLimiter = createRateLimiter(30, 10 * 60 * 1000);

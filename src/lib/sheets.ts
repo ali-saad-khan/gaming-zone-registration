@@ -10,12 +10,24 @@ export type SheetRow = {
   marketingConsent: boolean;
 };
 
-export type SheetsErrorCode = "not_configured" | "unavailable" | "rejected" | "already_registered" | "invalid_code" | "rate_limited";
+export type SheetsErrorCode =
+  | "not_configured"
+  | "unavailable"
+  | "rejected"
+  | "already_registered"
+  | "rate_limited"
+  | "expired"
+  | "wrong_code"
+  | "too_many_attempts"
+  | "too_soon"
+  | "resend_limit";
 
 export class SheetsError extends Error {
   constructor(
     public readonly code: SheetsErrorCode,
     message: string,
+    /** The script's answer, for final errors that carry details (attempts left, seconds to wait). */
+    public readonly data: Record<string, unknown> = {},
   ) {
     super(message);
     this.name = "SheetsError";
@@ -24,7 +36,7 @@ export class SheetsError extends Error {
 
 const TIMEOUT_MS = 10_000;
 // Answers from the script that are final: retrying cannot change them.
-const FINAL_ERRORS = new Set<string>(["already_registered", "invalid_code", "rate_limited"]);
+const FINAL_ERRORS = new Set<string>(["already_registered", "rate_limited", "expired", "wrong_code", "too_many_attempts", "too_soon", "resend_limit"]);
 
 async function post(url: string, body: string): Promise<Response> {
   return fetch(url, {
@@ -39,7 +51,7 @@ async function post(url: string, body: string): Promise<Response> {
 
 /**
  * Calls one Apps Script action, with one automatic retry for a temporary failure.
- * The retry is safe: writes carry a dedupe key / one-time code the script remembers.
+ * The retry is safe: the script remembers dedupe keys and pending codes.
  * Never logs or includes personal data in an error message.
  */
 async function callScript(action: string, fields: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -60,7 +72,7 @@ async function callScript(action: string, fields: Record<string, unknown>): Prom
       const json = (await res.json().catch(() => null)) as ({ ok?: boolean; error?: string } & Record<string, unknown>) | null;
       if (json?.ok === true) return json;
       if (json?.error && FINAL_ERRORS.has(json.error)) {
-        throw new SheetsError(json.error as SheetsErrorCode, `Apps Script answered ${json.error}`);
+        throw new SheetsError(json.error as SheetsErrorCode, `Apps Script answered ${json.error}`, json);
       }
       // The script answered but did not confirm (wrong secret, bad payload, lock timeout...).
       if (json?.error === "busy") {
@@ -77,7 +89,7 @@ async function callScript(action: string, fields: Record<string, unknown>): Prom
 }
 
 /**
- * Appends one row, unless the sheet already holds the same email or phone number
+ * Plain mode: appends one row, unless the sheet already holds the same email or phone number
  * (then it throws SheetsError "already_registered" and writes nothing).
  * `dedupeKey` lets the script ignore a retried request.
  */
@@ -95,33 +107,32 @@ export async function saveRegistration(row: SheetRow, dedupeKey: string): Promis
   });
 }
 
-/** WhatsApp mode, step 1: park the details under a one-time code. Nothing is written to the sheet yet. */
-export async function startVerification(input: { token: string; code: string; name: string; email: string; consent: boolean }): Promise<string> {
-  const res = await callScript("start", input);
-  return typeof res.code === "string" ? res.code : input.code;
+// ---- WhatsApp OTP ---------------------------------------------------------------------------------
+
+/** Parks the registration (only a hash of the code is kept) and queues the WhatsApp message. Nothing is written to the sheet. */
+export async function startOtp(input: { token: string; code: string; name: string; phone: string; email: string; consent: boolean }): Promise<void> {
+  await callScript("otp_start", input);
 }
 
-/** WhatsApp mode, step 2 (called for the bridge): the sender's real number proves the code; the row is written. */
-export async function completeVerification(code: string, phoneDigits: string): Promise<void> {
-  await callScript("verify", { code, phone: phoneDigits });
+/** A new code for the same registration (cooldown and a maximum number of resends are enforced by the script). */
+export async function resendOtp(token: string, code: string): Promise<void> {
+  await callScript("otp_resend", { token, code });
 }
 
-export type VerificationState = "verified" | "pending" | "queued" | "sent" | "failed" | "expired";
+/** Checks the code. When it is right the row is written, with the number the code was sent to. */
+export async function checkOtp(token: string, code: string): Promise<void> {
+  await callScript("otp_check", { token, code });
+}
+
+export type VerificationState = "verified" | "queued" | "sent" | "failed" | "expired";
 
 export async function verificationStatus(token: string): Promise<VerificationState> {
   const res = await callScript("status", { token });
-  const known: string[] = ["verified", "pending", "queued", "sent", "failed"];
+  const known: string[] = ["verified", "queued", "sent", "failed"];
   return typeof res.state === "string" && known.includes(res.state) ? (res.state as VerificationState) : "expired";
 }
 
-// ---- WhatsApp link flow (we message the number typed in the form) --------------------------------
-
-/** Parks the registration under a one-time link token and queues the WhatsApp message. Nothing is written to the sheet. */
-export async function startLinkVerification(input: { token: string; link: string; name: string; phone: string; email: string; consent: boolean }): Promise<void> {
-  await callScript("link_start", input);
-}
-
-export type OutboxItem = { id: string; phone: string; name: string };
+export type OutboxItem = { id: string; phone: string; code: string };
 
 /** The bridge takes the queued messages (each is handed out once). */
 export async function popOutbox(): Promise<OutboxItem[]> {
@@ -131,9 +142,4 @@ export async function popOutbox(): Promise<OutboxItem[]> {
 
 export async function ackOutbox(id: string, status: "sent" | "failed"): Promise<void> {
   await callScript("outbox_ack", { id, status });
-}
-
-/** The customer opened the link: the row is written with the number the link was sent to. */
-export async function confirmLink(link: string): Promise<void> {
-  await callScript("link_confirm", { link });
 }

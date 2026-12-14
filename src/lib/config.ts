@@ -4,8 +4,6 @@ export const LIMITS = {
   nameMin: 2,
   nameMax: 80,
   emailMax: 254,
-  phoneDigitsMin: 7,
-  phoneDigitsMax: 15,
   phoneRawMax: 25,
   bodyMaxBytes: 4096,
 } as const;
@@ -18,33 +16,18 @@ export function getSheetsConfig(): { url: string; secret: string } | null {
   return { url, secret };
 }
 
-export type VerificationMode = "whatsapp-link" | "whatsapp" | "none";
+export type VerificationMode = "whatsapp-otp" | "none";
 
 /**
- * "whatsapp-link": we send a WhatsApp message with a one-time link to the number typed in the form; opening it confirms.
- * "whatsapp": the customer proves their number by sending a code to the zone's WhatsApp. "none": a typed phone number is stored as is. */
+ * "whatsapp-otp": a 6-digit code is sent to the typed number on WhatsApp and must be entered before anything is saved.
+ * "none" (default): the typed phone number is stored as is (after format checking).
+ */
 export function verificationMode(): VerificationMode {
-  const mode = process.env.VERIFICATION_MODE?.trim().toLowerCase();
-  return mode === "whatsapp-link" || mode === "whatsapp" ? mode : "none";
-}
-
-/** Server-only. The zone's WhatsApp number (digits, with country code) and the token the bridge must send. */
-export function getWhatsAppConfig(): { number: string; bridgeToken: string } | null {
-  const number = (process.env.WHATSAPP_NUMBER ?? "").replace(/\D/g, "");
-  const bridgeToken = process.env.WHATSAPP_BRIDGE_TOKEN?.trim() ?? "";
-  if (number.length < 7 || number.length > 15 || bridgeToken.length < 32) return null;
-  return { number, bridgeToken };
+  return process.env.VERIFICATION_MODE?.trim().toLowerCase() === "whatsapp-otp" ? "whatsapp-otp" : "none";
 }
 
 /** Server-only. The token the WhatsApp bridge must send (at least 32 characters). */
 export function getBridgeToken(): string | null {
   const token = process.env.WHATSAPP_BRIDGE_TOKEN?.trim() ?? "";
   return token.length >= 32 ? token : null;
-}
-
-/** The public address the confirmation links point at. */
-export function getSiteUrl(req: Request): string {
-  const fixed = process.env.SITE_URL?.trim().replace(/\/+$/, "");
-  if (fixed) return fixed;
-  return `https://${req.headers.get("host") ?? "localhost"}`;
 }

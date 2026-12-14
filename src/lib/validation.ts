@@ -1,4 +1,5 @@
 import { LIMITS } from "./config";
+import { normalizePhone } from "./phone";
 
 export type RegistrationInput = {
   fullName: string;
@@ -23,8 +24,7 @@ function asString(v: unknown): string {
 }
 
 /** Shared by the browser (for usability) and the server (for security). */
-export function validateRegistration(input: unknown, opts: { requirePhone?: boolean } = {}): ValidationResult {
-  const requirePhone = opts.requirePhone ?? true;
+export function validateRegistration(input: unknown): ValidationResult {
   const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const errors: FieldErrors = {};
 
@@ -34,21 +34,11 @@ export function validateRegistration(input: unknown, opts: { requirePhone?: bool
   else if (fullName.length > LIMITS.nameMax) errors.fullName = `Please keep your name under ${LIMITS.nameMax} characters.`;
   else if (CONTROL_CHARS.test(fullName) || !/\p{L}/u.test(fullName)) errors.fullName = "Please enter a valid name.";
 
-  const phoneRaw = requirePhone ? asString(raw.phone).trim() : ""; // WhatsApp mode: the number comes from the verified message
+  // Any local or international format is accepted and stored as one canonical number (+923001234567).
+  const phoneResult = normalizePhone(asString(raw.phone));
   let phone = "";
-  if (!requirePhone) {
-    /* nothing typed is used */
-  } else if (!phoneRaw) errors.phone = "Please enter your phone number.";
-  else if (phoneRaw.length > LIMITS.phoneRawMax || !/^\+?[\d\s\-()]+$/.test(phoneRaw)) {
-    errors.phone = "Use digits only, with an optional + at the start.";
-  } else {
-    const digits = phoneRaw.replace(/\D/g, "");
-    if (digits.length < LIMITS.phoneDigitsMin || digits.length > LIMITS.phoneDigitsMax) {
-      errors.phone = `Phone numbers have ${LIMITS.phoneDigitsMin} to ${LIMITS.phoneDigitsMax} digits.`;
-    } else {
-      phone = (phoneRaw.startsWith("+") ? "+" : "") + digits;
-    }
-  }
+  if (phoneResult.ok) phone = phoneResult.e164;
+  else errors.phone = phoneResult.error;
 
   const email = asString(raw.email).trim().toLowerCase();
   if (!email) errors.email = "Please enter your email address.";

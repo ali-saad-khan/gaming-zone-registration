@@ -4,8 +4,8 @@
  * Bound to the Google Sheet (Extensions > Apps Script). Deployed as a Web app that runs as
  * the sheet owner. The Next.js server is the only caller and must send SHARED_SECRET.
  *
- * Actions (JSON body field "action", default "register"): register, start, verify, status,
- * link_start, outbox_pop, outbox_ack, link_confirm.
+ * Actions (JSON body field "action", default "register"): register, otp_start, otp_resend, otp_check,
+ * status, outbox_pop, outbox_ack.
  *
  * Script Properties (Project Settings > Script properties):
  *   SHARED_SECRET  long random string, identical to APPS_SCRIPT_SECRET on Vercel
@@ -102,68 +102,17 @@ function register_(body) {
   return { ok: true };
 }
 
-// --- WhatsApp verification: pending registrations live in the script cache for 30 minutes ---------
-var PENDING_SECONDS = 30 * 60;
-var DONE_SECONDS = 10 * 60;
-
-// action "start": remember name/email/consent under a one-time code. The row is NOT written yet.
-function start_(body) {
-  var token = String(body.token || ''), code = String(body.code || '');
-  if (!/^[0-9a-f-]{36}$/i.test(token) || !/^[A-Z0-9-]{6,16}$/.test(code) || !body.name || !body.email) return { ok: false, error: 'bad_request' };
-  var cache = CacheService.getScriptCache();
-  var existing = cache.get('tok:' + token);
-  if (existing) return { ok: true, code: existing }; // the same form sent twice keeps the same code
-  if (alreadyRegistered_(getSheet_(), '', String(body.email))) return { ok: false, error: 'already_registered' };
-  cache.put('pend:' + code, JSON.stringify({ token: token, name: String(body.name), email: String(body.email), consent: !!body.consent }), PENDING_SECONDS);
-  cache.put('tok:' + token, code, PENDING_SECONDS);
-  return { ok: true, code: code };
-}
-
-// action "verify": called by the WhatsApp bridge with the sender's real number. Writes the row.
-function verify_(body) {
-  var code = String(body.code || '').toUpperCase(), digits = String(body.phone || '').replace(/\D/g, '');
-  if (!/^[A-Z0-9-]{6,16}$/.test(code) || digits.length < 7 || digits.length > 15) return { ok: false, error: 'bad_request' };
-  var cache = CacheService.getScriptCache();
-  var raw = cache.get('pend:' + code);
-  if (!raw) {
-    // The bridge retried after a successful write whose reply was lost: report success again.
-    if (cache.get('used:' + code) === phoneKey_(digits)) return { ok: true };
-    return { ok: false, error: 'invalid_code' };
-  }
-  var pend = JSON.parse(raw);
-  var phone = '+' + digits;
-  var sheet = getSheet_();
-  if (alreadyRegistered_(sheet, phone, pend.email)) {
-    cache.remove('pend:' + code); cache.remove('tok:' + pend.token);
-    return { ok: false, error: 'already_registered' };
-  }
-  appendRegistration_(sheet, [Utilities.getUuid(), new Date().toISOString(), pend.name, phone, pend.email, pend.consent ? 'Yes' : 'No'].map(neutralize_));
-  cache.remove('pend:' + code);
-  cache.put('done:' + pend.token, '1', DONE_SECONDS);
-  cache.put('used:' + code, phoneKey_(digits), DONE_SECONDS);
-  return { ok: true };
-}
-
-// action "status": the registration page asks whether its code has been verified yet.
-function status_(body) {
-  var token = String(body.token || '');
-  if (!/^[0-9a-f-]{36}$/i.test(token)) return { ok: false, error: 'bad_request' };
-  var cache = CacheService.getScriptCache();
-  if (cache.get('done:' + token)) return { ok: true, state: 'verified' };
-  var st = cache.get('st:' + token); // link flow: queued | sent | failed
-  if (st) return { ok: true, state: st };
-  if (cache.get('tok:' + token)) return { ok: true, state: 'pending' };
-  return { ok: true, state: 'expired' };
-}
-
-
-// --- WhatsApp LINK verification: we message the number the customer typed ------------------------
-// Flow: link_start (park details + queue a message) -> the bridge pulls it with outbox_pop and reports
-// outbox_ack -> the customer opens the link -> link_confirm writes the row.
+// --- WhatsApp OTP: a 6-digit code is sent to the typed number; the row is written only after it is entered ---
+// Flow: otp_start (park details, queue the message) -> the bridge pulls it with outbox_pop and reports outbox_ack
+// -> the customer types the code -> otp_check writes the row. Pending state lives in the script cache.
 var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-var LINK_RE = /^[A-Za-z0-9_-]{32,64}$/;
-var SEND_LIMIT_PER_NUMBER = 3; // messages per number per ~6 hours (the cache's longest lifetime)
-var SEND_LIMIT_TOTAL = 150;    // messages per ~6 hours, all numbers together
+var PENDING_SECONDS = 10 * 60;   // a code is valid for 10 minutes
+var DONE_SECONDS = 10 * 60;
+var MAX_ATTEMPTS = 5;            // wrong codes allowed per code
+var MAX_SENDS = 3;               // the first code plus two resends per registration
+var RESEND_WAIT_SECONDS = 60;
+var SEND_LIMIT_PER_NUMBER = 5;   // codes sent to one number per ~6 hours (the cache's longest lifetime)
+var SEND_LIMIT_TOTAL = 200;      // codes per ~6 hours, all numbers together
 var QUEUE_MAX = 50;
 
 // Counts one use of a limit. Returns false when the limit is already reached.
@@ -174,23 +123,100 @@ function bump_(cache, key, limit) {
   return true;
 }
 
-function linkStart_(body) {
-  var client = String(body.token || ''), link = String(body.link || '');
+function hashCode_(salt, code) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + ':' + code);
+  return bytes.map(function (b) { return ('0' + (b < 0 ? b + 256 : b).toString(16)).slice(-2); }).join('');
+}
+
+// The record keeps its original expiry: a wrong guess must not extend the life of the code.
+function putRecord_(cache, token, rec) {
+  var ttl = Math.max(1, Math.ceil((rec.exp - Date.now()) / 1000));
+  cache.put('otp:' + token, JSON.stringify(rec), ttl);
+}
+
+function queueMessage_(cache, token, digits, code) {
+  var queue = JSON.parse(cache.get('outq') || '[]');
+  if (queue.length >= QUEUE_MAX) return false;
+  queue.push({ id: token, phone: digits, code: code });
+  cache.put('outq', JSON.stringify(queue), PENDING_SECONDS);
+  return true;
+}
+
+function otpStart_(body) {
+  var token = String(body.token || ''), code = String(body.code || '');
   var digits = String(body.phone || '').replace(/\D/g, '');
-  if (!UUID_RE.test(client) || !LINK_RE.test(link) || !body.name || !body.email || digits.length < 7 || digits.length > 15) return { ok: false, error: 'bad_request' };
+  if (!UUID_RE.test(token) || !/^\d{6}$/.test(code) || !body.name || !body.email || digits.length < 7 || digits.length > 15) return { ok: false, error: 'bad_request' };
   var cache = CacheService.getScriptCache();
-  if (cache.get('tok:' + client)) return { ok: true, state: cache.get('st:' + client) || 'queued' }; // same form sent twice: no second message
+  if (cache.get('otp:' + token)) return { ok: true, state: cache.get('st:' + token) || 'queued' }; // same form sent twice: no second code
   if (alreadyRegistered_(getSheet_(), '+' + digits, String(body.email))) return { ok: false, error: 'already_registered' };
   // Abuse guard: this form makes our WhatsApp number message whatever number is typed into it.
   if (!bump_(cache, 'cnt:n:' + phoneKey_(digits), SEND_LIMIT_PER_NUMBER) || !bump_(cache, 'cnt:all', SEND_LIMIT_TOTAL)) return { ok: false, error: 'rate_limited' };
-  var queue = JSON.parse(cache.get('outq') || '[]');
-  if (queue.length >= QUEUE_MAX) return { ok: false, error: 'busy' };
-  cache.put('lpend:' + link, JSON.stringify({ client: client, name: String(body.name), phone: digits, email: String(body.email), consent: !!body.consent }), PENDING_SECONDS);
-  cache.put('tok:' + client, link, PENDING_SECONDS);
-  cache.put('st:' + client, 'queued', PENDING_SECONDS);
-  queue.push({ id: link, phone: digits, name: String(body.name).split(' ')[0] });
-  cache.put('outq', JSON.stringify(queue), PENDING_SECONDS);
+  if (!queueMessage_(cache, token, digits, code)) return { ok: false, error: 'busy' };
+  var salt = Utilities.getUuid();
+  putRecord_(cache, token, {
+    name: String(body.name), phone: digits, email: String(body.email), consent: !!body.consent,
+    salt: salt, hash: hashCode_(salt, code), attempts: 0, sends: 1, last: Date.now(), exp: Date.now() + PENDING_SECONDS * 1000,
+  });
+  cache.put('st:' + token, 'queued', PENDING_SECONDS);
   return { ok: true, state: 'queued' };
+}
+
+function otpResend_(body) {
+  var token = String(body.token || ''), code = String(body.code || '');
+  if (!UUID_RE.test(token) || !/^\d{6}$/.test(code)) return { ok: false, error: 'bad_request' };
+  var cache = CacheService.getScriptCache();
+  var raw = cache.get('otp:' + token);
+  if (!raw) return { ok: false, error: 'expired' };
+  var rec = JSON.parse(raw);
+  var since = (Date.now() - rec.last) / 1000;
+  if (since < RESEND_WAIT_SECONDS) return { ok: false, error: 'too_soon', waitSeconds: Math.ceil(RESEND_WAIT_SECONDS - since) };
+  if (rec.sends >= MAX_SENDS) return { ok: false, error: 'resend_limit' };
+  if (!bump_(cache, 'cnt:n:' + phoneKey_(rec.phone), SEND_LIMIT_PER_NUMBER) || !bump_(cache, 'cnt:all', SEND_LIMIT_TOTAL)) return { ok: false, error: 'rate_limited' };
+  if (!queueMessage_(cache, token, rec.phone, code)) return { ok: false, error: 'busy' };
+  rec.salt = Utilities.getUuid();
+  rec.hash = hashCode_(rec.salt, code);
+  rec.attempts = 0;
+  rec.sends += 1;
+  rec.last = Date.now();
+  rec.exp = Date.now() + PENDING_SECONDS * 1000; // a fresh code gets a fresh 10 minutes
+  putRecord_(cache, token, rec);
+  cache.put('st:' + token, 'queued', PENDING_SECONDS);
+  return { ok: true };
+}
+
+function otpCheck_(body) {
+  var token = String(body.token || ''), code = String(body.code || '');
+  if (!UUID_RE.test(token) || !/^\d{6}$/.test(code)) return { ok: false, error: 'bad_request' };
+  var cache = CacheService.getScriptCache();
+  if (cache.get('done:' + token)) return { ok: true }; // already verified (a retried request)
+  var raw = cache.get('otp:' + token);
+  if (!raw) return { ok: false, error: 'expired' };
+  var rec = JSON.parse(raw);
+  if (Date.now() > rec.exp) { cache.remove('otp:' + token); return { ok: false, error: 'expired' }; }
+  if (!safeEqual_(hashCode_(rec.salt, code), rec.hash)) {
+    rec.attempts += 1;
+    if (rec.attempts >= MAX_ATTEMPTS) { cache.remove('otp:' + token); cache.remove('st:' + token); return { ok: false, error: 'too_many_attempts' }; }
+    putRecord_(cache, token, rec);
+    return { ok: false, error: 'wrong_code', attemptsLeft: MAX_ATTEMPTS - rec.attempts };
+  }
+  var phone = '+' + rec.phone;
+  var sheet = getSheet_();
+  if (alreadyRegistered_(sheet, phone, rec.email)) { cache.remove('otp:' + token); return { ok: false, error: 'already_registered' }; }
+  appendRegistration_(sheet, [Utilities.getUuid(), new Date().toISOString(), rec.name, phone, rec.email, rec.consent ? 'Yes' : 'No'].map(neutralize_));
+  cache.remove('otp:' + token);
+  cache.put('done:' + token, '1', DONE_SECONDS);
+  return { ok: true };
+}
+
+// The registration page asks whether its message has been sent (queued | sent | failed), or is verified / expired.
+function status_(body) {
+  var token = String(body.token || '');
+  if (!UUID_RE.test(token)) return { ok: false, error: 'bad_request' };
+  var cache = CacheService.getScriptCache();
+  if (cache.get('done:' + token)) return { ok: true, state: 'verified' };
+  var st = cache.get('st:' + token);
+  if (st) return { ok: true, state: st };
+  return { ok: true, state: 'expired' };
 }
 
 // The bridge takes up to 5 queued messages at a time. Each is handed out once.
@@ -199,44 +225,21 @@ function outboxPop_() {
   var queue = JSON.parse(cache.get('outq') || '[]');
   var take = queue.slice(0, 5), rest = queue.slice(5);
   if (rest.length) cache.put('outq', JSON.stringify(rest), PENDING_SECONDS); else cache.remove('outq');
-  // Skip entries whose registration has already expired: their link would be dead.
-  return { ok: true, items: take.filter(function (it) { return cache.get('lpend:' + it.id); }) };
+  // Skip entries whose registration has already expired: nobody could use that code.
+  return { ok: true, items: take.filter(function (it) { return cache.get('otp:' + it.id); }) };
 }
 
 function outboxAck_(body) {
   var id = String(body.id || ''), status = String(body.status || '');
-  if (!LINK_RE.test(id) || (status !== 'sent' && status !== 'failed')) return { ok: false, error: 'bad_request' };
+  if (!UUID_RE.test(id) || (status !== 'sent' && status !== 'failed')) return { ok: false, error: 'bad_request' };
   var cache = CacheService.getScriptCache();
-  var raw = cache.get('lpend:' + id);
-  if (!raw) return { ok: true };
-  var pend = JSON.parse(raw);
-  cache.put('st:' + pend.client, status, PENDING_SECONDS);
-  if (status === 'failed') { cache.remove('lpend:' + id); cache.remove('tok:' + pend.client); } // the form must be submitted again
+  if (!cache.get('otp:' + id)) return { ok: true };
+  cache.put('st:' + id, status, PENDING_SECONDS);
+  if (status === 'failed') cache.remove('otp:' + id); // the number cannot receive it: the form must be submitted again
   return { ok: true };
 }
 
-// The customer opened the link on their phone: write the row with the number the link was sent to.
-function linkConfirm_(body) {
-  var link = String(body.link || '');
-  if (!LINK_RE.test(link)) return { ok: false, error: 'bad_request' };
-  var cache = CacheService.getScriptCache();
-  var raw = cache.get('lpend:' + link);
-  if (!raw) return cache.get('lused:' + link) ? { ok: true } : { ok: false, error: 'invalid_code' }; // opened twice: still a success
-  var pend = JSON.parse(raw);
-  var phone = '+' + pend.phone;
-  var sheet = getSheet_();
-  if (alreadyRegistered_(sheet, phone, pend.email)) {
-    cache.remove('lpend:' + link); cache.remove('tok:' + pend.client);
-    return { ok: false, error: 'already_registered' };
-  }
-  appendRegistration_(sheet, [Utilities.getUuid(), new Date().toISOString(), pend.name, phone, pend.email, pend.consent ? 'Yes' : 'No'].map(neutralize_));
-  cache.remove('lpend:' + link);
-  cache.put('done:' + pend.client, '1', DONE_SECONDS);
-  cache.put('lused:' + link, '1', DONE_SECONDS);
-  return { ok: true };
-}
-
-var ACTIONS = { register: register_, start: start_, verify: verify_, status: status_, link_start: linkStart_, outbox_pop: outboxPop_, outbox_ack: outboxAck_, link_confirm: linkConfirm_ };
+var ACTIONS = { register: register_, otp_start: otpStart_, otp_resend: otpResend_, otp_check: otpCheck_, status: status_, outbox_pop: outboxPop_, outbox_ack: outboxAck_ };
 
 function doPost(e) {
   var lock = LockService.getScriptLock();

@@ -190,28 +190,21 @@ tests/                           Vitest suite (Google is mocked)
 
 ## WhatsApp verification (optional)
 
-Two modes, chosen with `VERIFICATION_MODE` (default `none`: the typed phone is stored as is).
+Set `VERIFICATION_MODE=whatsapp-otp` and each customer proves their number before anything is saved. The default, `none`, stores the typed number as is (after format checking).
 
-### `whatsapp-link`: we message the number typed in the form (the customer-friendly flow)
+1. The form asks for **name, mobile number and email**. The number can be typed the local way (`0300 1234567`, `3001234567`) or internationally (`+92 300 1234567`, `0092...`); it is stored in one canonical form, `+923001234567`. The default country is Pakistan (`NEXT_PUBLIC_DEFAULT_PHONE_COUNTRY`); for Pakistan only mobile numbers are accepted, because the code goes to WhatsApp.
+2. The server checks that the email and number are not registered yet, generates a random 6-digit code, and parks the registration in the Apps Script cache. Only a **salted hash** of the code is kept. **Nothing is written to the sheet yet.**
+3. The code is queued as a WhatsApp message. Vercel cannot reach the bridge (it listens only on its server's loopback), so the **bridge pulls** the queue every few seconds from `/api/whatsapp/outbox`, checks that the number is on WhatsApp, sends the message, and reports `sent` or `failed` to `/api/whatsapp/ack`. A number that is not on WhatsApp sends the customer back to the form with a clear message.
+4. The customer copies the code from WhatsApp and pastes it into the page (it submits itself on the sixth digit). A right code writes the row with the number the code was sent to, and the customer lands on the thank-you page.
 
-1. The form asks for **name, phone and email**. The server checks both are unused, then parks the details under a long single-use token. **Nothing is written to the sheet yet.**
-2. A WhatsApp message with a link (`/v/<token>`) is queued for that number. Vercel cannot reach the bridge (it only listens on the server's loopback), so the **bridge pulls** the queue every few seconds from `/api/whatsapp/outbox`, checks the number is on WhatsApp, sends the message **with link preview off** (so nothing fetches the link early), and reports `sent` or `failed` to `/api/whatsapp/ack`.
-3. The registration page shows "Check your WhatsApp" and follows the status. If the number is not on WhatsApp it says so and returns to the form.
-4. The customer taps the link. The page confirms **by itself with a POST** (a link preview or scanner that only fetches the URL cannot confirm anything), the Apps Script re-checks uniqueness under its lock, and only then writes the row with the number the link was sent to. The form page moves on by itself.
+Rules: a code lives 10 minutes and works once; 5 wrong tries cancel it; "Send again" waits 60 seconds and allows 2 resends (3 codes per registration); one number receives at most 5 codes per roughly 6 hours (any spelling of the same number counts together) and all numbers together at most 200; the bridge sends at most 30 per hour and 150 per day, 3 to 8 seconds apart. The email and number are checked for duplicates again, under the script's lock, when the right code is entered.
 
-Abuse controls, because this form makes your WhatsApp number message whatever number is typed in: at most 3 messages per number per ~6 hours (any spelling of the same number counts together), 150 messages per ~6 hours overall, 30 per hour and 150 per day in the bridge, 3 to 8 seconds between sends, the per-IP limit, and the honeypot. A customer who does not receive the message cannot register until they retry with a working number.
+**Read this before using it on a real business number.** The bridge uses `whatsapp-web.js`, which is **unofficial**: WhatsApp can restrict a number that uses it, the linked session can drop and need re-linking, and a number that messages people who never messaged it first is exactly what spam detection looks for (a plain code with no link is much less suspicious than a link, but it is not risk-free). Use a dedicated number, keep the caps low, and for a paying client's main number use the **official WhatsApp Business Cloud API** (an authentication template with a "copy code" button): only the bridge's send step changes. Auto-fill of codes from WhatsApp is not possible on phones (it only works for SMS), so customers copy and paste.
 
-**Read this before using it on a real business number.** `whatsapp-web.js` is unofficial, and a number that sends links to people who never messaged it first is exactly what WhatsApp's spam detection looks for. Bans are possible even at low volume, and a new or low-trust number is at the most risk. Keep the daily caps low, use a dedicated number, and expect to re-link the session occasionally. For a paying client's main number, run the same flow through the **official WhatsApp Business Cloud API** (an approved template message with a URL button): only the bridge's send step changes.
+Settings: `VERIFICATION_MODE`, `WHATSAPP_BRIDGE_TOKEN` (at least 32 random characters), `NEXT_PUBLIC_DEFAULT_PHONE_COUNTRY`. Bridge (`whatsapp-web-js-bridges/poll-bridge`): `VERIFY_URL` (the portal's `/api/...` address), `VERIFY_TOKEN` (the same value as `WHATSAPP_BRIDGE_TOKEN`), `VERIFY_OUTBOX=1`.
 
-### `whatsapp`: the customer messages us (no unsolicited messages)
-
-The form has no phone field. After submitting, the page shows **Open WhatsApp and send**, which opens a chat with the zone number and `VERIFY ABCD-2345` ready to send. The bridge reads the sender's real number from WhatsApp (it arrives as an internal ID that the bridge resolves), and the portal saves the row with it. It cannot be used to message strangers, which makes it the safer choice for an unofficial bridge.
-
-### Settings and limits
-
-- Portal: `VERIFICATION_MODE`, `WHATSAPP_BRIDGE_TOKEN` (both modes), `WHATSAPP_NUMBER` (`whatsapp` mode only).
-- Bridge: `VERIFY_URL`, `VERIFY_TOKEN`, `VERIFY_ZONE_NAME`, and `VERIFY_OUTBOX=1` for `whatsapp-link`.
-- The bridge must run 24/7. If it is down, customers wait and then see an expiry message; staff can set `VERIFICATION_MODE=none`.
-- Pending registrations live in the Apps Script cache (30 minutes, best-effort). If an entry is evicted the page says it expired and the customer starts again. A message is handed to the bridge once; if the bridge crashes at that moment it is lost and the customer retries.
-- The number is stored with its country code. Uniqueness compares the last 10 digits, and Gmail dots and `+tags` are ignored for email.
-- Someone with two WhatsApp numbers and two email addresses can still register twice. If the owner deletes a row, that person can register again.
+Limits worth knowing:
+- The bridge must run 24/7. If it is down no code arrives: customers see the code step and no message. Staff can set `VERIFICATION_MODE=none` to fall back to the plain form.
+- Pending registrations and codes live in the Apps Script cache (best-effort). If an entry is evicted the page says the registration expired and the customer starts again. A message is handed to the bridge once; if the bridge crashes at that moment the customer uses "Send again".
+- Uniqueness compares the last 10 digits of the number, and ignores dots and `+tags` in Gmail addresses. Someone with two WhatsApp numbers and two email addresses can still register twice. If the owner deletes a row, that person can register again.
+- The registration page checks its status every 3 seconds only until the message is sent, not for ever.

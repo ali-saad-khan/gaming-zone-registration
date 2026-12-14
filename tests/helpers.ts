@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 
 export const validBody = (over: Record<string, unknown> = {}) => ({
   fullName: "Alex Morgan",
-  phone: "+1 555 123 4567",
+  phone: "0300 1234567",
   email: "Alex@Example.com",
   marketingConsent: false,
   clientToken: randomUUID(),

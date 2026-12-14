@@ -1,5 +1,5 @@
-import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
-import { saveRegistration, SheetsError, startLinkVerification, startVerification } from "./sheets";
+import { createHash, randomInt, randomUUID } from "node:crypto";
+import { checkOtp, resendOtp, saveRegistration, SheetsError, startOtp } from "./sheets";
 import type { RegistrationInput } from "./validation";
 
 export type RegisterOutcome =
@@ -65,62 +65,77 @@ export async function registerCustomer(input: RegistrationInput, now = new Date(
   return work;
 }
 
-// Unambiguous characters only (no 0/O, 1/I/L), so a code is easy to read aloud and retype.
-const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+// ---- WhatsApp OTP: nothing is saved until the right code is entered ------------------------------
 
-export function newVerificationCode(): string {
-  const pick = () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
-  const part = () => Array.from({ length: 4 }, pick).join("");
-  return `${part()}-${part()}`;
+/** A random 6-digit code, with leading zeros kept ("004821"). */
+export function newOtp(): string {
+  return String(randomInt(0, 1_000_000)).padStart(6, "0");
 }
 
-export type StartOutcome =
-  | { status: "pending"; code: string }
-  | { status: "already_registered" }
-  | { status: "failed"; reason: "not_configured" | "unavailable" | "rejected" };
-
-/** WhatsApp mode: nothing is saved until the customer's WhatsApp message arrives. */
-export async function startWhatsAppRegistration(input: RegistrationInput): Promise<StartOutcome> {
-  try {
-    const code = await startVerification({
-      token: input.clientToken,
-      code: newVerificationCode(),
-      name: input.fullName,
-      email: input.email,
-      consent: input.marketingConsent,
-    });
-    return { status: "pending", code };
-  } catch (err) {
-    if (err instanceof SheetsError && err.code === "already_registered") return { status: "already_registered" };
-    const reason = err instanceof SheetsError && (err.code === "not_configured" || err.code === "rejected") ? err.code : "unavailable";
-    console.error(`[register] start failed: ${reason}`);
-    return { status: "failed", reason };
-  }
-}
-
-export type LinkOutcome =
-  | { status: "queued" }
+export type OtpStartOutcome =
+  | { status: "sent" }
   | { status: "already_registered" }
   | { status: "rate_limited" }
   | { status: "failed"; reason: "not_configured" | "unavailable" | "rejected" };
 
-/** WhatsApp-link mode: park the registration and queue the message. Nothing is saved until the link is opened. */
-export async function startLinkRegistration(input: RegistrationInput): Promise<LinkOutcome> {
+const failReason = (err: unknown): "not_configured" | "unavailable" | "rejected" =>
+  err instanceof SheetsError && (err.code === "not_configured" || err.code === "rejected") ? err.code : "unavailable";
+
+export async function startOtpRegistration(input: RegistrationInput): Promise<OtpStartOutcome> {
   try {
-    await startLinkVerification({
+    await startOtp({
       token: input.clientToken,
-      link: randomBytes(24).toString("base64url"), // 32 characters, unguessable, single use
+      code: newOtp(),
       name: input.fullName,
       phone: input.phone.replace(/\D/g, ""),
       email: input.email,
       consent: input.marketingConsent,
     });
-    return { status: "queued" };
+    return { status: "sent" };
   } catch (err) {
     if (err instanceof SheetsError && err.code === "already_registered") return { status: "already_registered" };
     if (err instanceof SheetsError && err.code === "rate_limited") return { status: "rate_limited" };
-    const reason = err instanceof SheetsError && (err.code === "not_configured" || err.code === "rejected") ? err.code : "unavailable";
-    console.error(`[register] link start failed: ${reason}`);
-    return { status: "failed", reason };
+    console.error(`[register] otp start failed: ${failReason(err)}`);
+    return { status: "failed", reason: failReason(err) };
+  }
+}
+
+export type OtpResendOutcome =
+  | { status: "sent" }
+  | { status: "too_soon"; waitSeconds: number }
+  | { status: "resend_limit" | "rate_limited" | "expired" }
+  | { status: "failed"; reason: "not_configured" | "unavailable" | "rejected" };
+
+export async function resendOtpCode(token: string): Promise<OtpResendOutcome> {
+  try {
+    await resendOtp(token, newOtp());
+    return { status: "sent" };
+  } catch (err) {
+    if (err instanceof SheetsError) {
+      if (err.code === "too_soon") return { status: "too_soon", waitSeconds: Number(err.data.waitSeconds) || 60 };
+      if (err.code === "resend_limit" || err.code === "rate_limited" || err.code === "expired") return { status: err.code };
+    }
+    console.error(`[register] otp resend failed: ${failReason(err)}`);
+    return { status: "failed", reason: failReason(err) };
+  }
+}
+
+export type OtpCheckOutcome =
+  | { status: "verified" }
+  | { status: "wrong_code"; attemptsLeft: number }
+  | { status: "expired" | "too_many_attempts" | "already_registered" }
+  | { status: "failed"; reason: "not_configured" | "unavailable" | "rejected" };
+
+export async function checkOtpCode(token: string, code: string): Promise<OtpCheckOutcome> {
+  try {
+    await checkOtp(token, code);
+    return { status: "verified" };
+  } catch (err) {
+    if (err instanceof SheetsError) {
+      if (err.code === "wrong_code") return { status: "wrong_code", attemptsLeft: Number(err.data.attemptsLeft) || 0 };
+      if (err.code === "expired" || err.code === "too_many_attempts" || err.code === "already_registered") return { status: err.code };
+    }
+    console.error(`[register] otp check failed: ${failReason(err)}`); // never log the code or the number
+    return { status: "failed", reason: failReason(err) };
   }
 }

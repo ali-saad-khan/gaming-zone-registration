@@ -20,7 +20,7 @@ export async function POST(req: Request) {
   }
   const id = typeof body.id === "string" ? body.id : "";
   const status = body.status === "sent" || body.status === "failed" ? body.status : null;
-  if (!/^[A-Za-z0-9_-]{32,64}$/.test(id) || !status) return NextResponse.json({ ok: false, error: "bad_request" }, { status: 400, headers: noStore });
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) || !status) return NextResponse.json({ ok: false, error: "bad_request" }, { status: 400, headers: noStore });
   try {
     await ackOutbox(id, status);
     return NextResponse.json({ ok: true }, { headers: noStore });

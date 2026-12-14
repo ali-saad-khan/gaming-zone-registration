@@ -2,138 +2,208 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { PHONE_PLACEHOLDER } from "@/lib/phone";
 import { validateRegistration, type FieldErrors } from "@/lib/validation";
 
 const inputClass =
   "mt-1 block w-full rounded-lg border border-edge bg-ink px-4 py-3 text-base text-white placeholder:text-slate-500 " +
   "focus:border-violet-400 focus:outline-none focus:ring-2 focus:ring-violet-400 aria-[invalid=true]:border-rose-400";
 
-type Verify = { code: string; url: string };
+type Mode = "whatsapp-otp" | "none";
 
-const POLL_MS = 4000;
-const POLL_FOR_MS = 10 * 60 * 1000; // then a button takes over, so an idle tab does not poll forever
+const RESEND_WAIT_S = 60;
+const STATUS_POLL_MS = 3000;
+const STATUS_POLL_FOR_MS = 2 * 60 * 1000; // only until the message is sent (or failed), not for ever
 
-type Mode = "whatsapp-link" | "whatsapp" | "none";
+async function postJson<T>(url: string, body: unknown): Promise<{ ok: boolean; data: T | null }> {
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return { ok: res.ok, data: (await res.json().catch(() => null)) as T | null };
+}
 
-function VerifyStep({ verify, token, onExpired, onFailed, phone }: { verify: Verify | null; token: string; onExpired: () => void; onFailed: () => void; phone: string }) {
+type ApiReply = { ok?: boolean; error?: string; code?: string; waitSeconds?: number };
+
+function OtpStep({ token, to, onRestart }: { token: string; to: string; onRestart: (message: string) => void }) {
   const router = useRouter();
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const [note, setNote] = useState("");
-  const [linkState, setLinkState] = useState<"queued" | "sent">("queued");
-  const done = useRef(false);
+  const [sent, setSent] = useState(false);
+  const [wait, setWait] = useState(RESEND_WAIT_S);
+  const inputRef = useRef<HTMLInputElement>(null);
 
-  const check = useCallback(async () => {
-    if (done.current) return;
-    try {
-      const res = await fetch(`/api/register/status?token=${encodeURIComponent(token)}`, { cache: "no-store" });
-      const data = (await res.json().catch(() => null)) as { state?: string } | null;
-      if (data?.state === "verified") {
-        done.current = true;
-        router.push("/thank-you");
-      } else if (data?.state === "expired") {
-        done.current = true;
-        onExpired();
-      } else if (data?.state === "failed") {
-        done.current = true;
-        onFailed();
-      } else {
-        if (data?.state === "sent") setLinkState("sent");
-        setNote(verify ? "Not confirmed yet. Send the WhatsApp message, then check again." : "");
-      }
-    } catch {
-      setNote("We couldn't reach the server. Check your connection.");
-    }
-  }, [token, router, onExpired, onFailed, verify]);
-
+  // Tell the customer when the message has left, and bring them back if the number has no WhatsApp.
   useEffect(() => {
     const started = Date.now();
-    const timer = setInterval(() => {
-      if (Date.now() - started > POLL_FOR_MS) clearInterval(timer);
-      else void check();
-    }, POLL_MS);
-    // Coming back from WhatsApp: check straight away instead of waiting for the next tick.
-    const onVisible = () => document.visibilityState === "visible" && void check();
-    document.addEventListener("visibilitychange", onVisible);
+    let stopped = false;
+    const timer = setInterval(async () => {
+      if (stopped) return;
+      if (Date.now() - started > STATUS_POLL_FOR_MS) return clearInterval(timer);
+      try {
+        const res = await fetch(`/api/register/status?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+        const data = (await res.json().catch(() => null)) as { state?: string } | null;
+        if (data?.state === "sent") {
+          setSent(true);
+          clearInterval(timer);
+        } else if (data?.state === "failed") {
+          stopped = true;
+          clearInterval(timer);
+          onRestart("We couldn't send a WhatsApp message to that number. Check it is right and that it has WhatsApp, then try again.");
+        } else if (data?.state === "expired") {
+          stopped = true;
+          clearInterval(timer);
+          onRestart("Your registration expired. Please fill in the form again.");
+        }
+      } catch {
+        /* the next tick tries again */
+      }
+    }, STATUS_POLL_MS);
     return () => {
+      stopped = true;
       clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [check]);
+  }, [token, onRestart]);
 
-  if (!verify) {
-    return (
-      <div className="space-y-5" aria-live="polite">
-        <div>
-          <h2 className="text-lg font-semibold text-white">
-            {linkState === "sent" ? "Check your WhatsApp" : "Sending a WhatsApp message…"}
-          </h2>
-          <p className="mt-1 text-sm text-slate-300">
-            {linkState === "sent" ? (
-              <>
-                We sent a message to <strong>{phone}</strong>. Open it and tap the link to finish registering. This page updates by itself.
-              </>
-            ) : (
-              <>We&apos;re sending a confirmation link to <strong>{phone}</strong>. This takes a few seconds.</>
-            )}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void check()}
-          className="w-full rounded-lg border border-violet-400 px-5 py-3 text-sm font-semibold text-violet-200 hover:bg-violet-500/10 focus:outline-none focus:ring-2 focus:ring-violet-400"
-        >
-          I&apos;ve tapped the link, check now
-        </button>
-        <button type="button" onClick={onExpired} className="w-full text-center text-sm text-slate-400 underline hover:text-slate-200">
-          Wrong number? Start again
-        </button>
-        {note && <p className="text-center text-sm text-slate-300">{note}</p>}
-      </div>
-    );
+  useEffect(() => {
+    if (wait <= 0) return;
+    const t = setTimeout(() => setWait((w) => w - 1), 1000);
+    return () => clearTimeout(t);
+  }, [wait]);
+
+  const verify = useCallback(
+    async (value: string) => {
+      if (busy) return;
+      setBusy(true);
+      setError("");
+      try {
+        const { ok, data } = await postJson<ApiReply>("/api/register/verify", { token, code: value });
+        if (ok && data?.ok) {
+          router.push("/thank-you");
+          return; // keep the button disabled while navigating
+        }
+        if (data?.code === "too_many_attempts" || data?.code === "expired" || data?.code === "already_registered") {
+          onRestart(data.error ?? "Please start again.");
+          return;
+        }
+        setError(data?.error ?? "Something went wrong. Please try again.");
+        setCode("");
+        inputRef.current?.focus();
+      } catch {
+        setError("We couldn't reach the server. Check your connection and try again.");
+      }
+      setBusy(false);
+    },
+    [busy, token, router, onRestart],
+  );
+
+  async function resend() {
+    if (wait > 0 || busy) return;
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      const { ok, data } = await postJson<ApiReply>("/api/register/resend", { token });
+      if (ok && data?.ok) {
+        setNote("A new code is on its way. Use the newest message.");
+        setWait(RESEND_WAIT_S);
+        setCode("");
+        setSent(false);
+      } else if (data?.code === "expired") {
+        onRestart(data.error ?? "Please start again.");
+        return;
+      } else {
+        if (data?.code === "too_soon") setWait(data.waitSeconds ?? RESEND_WAIT_S);
+        setError(data?.error ?? "We couldn't send a new code. Please try again.");
+      }
+    } catch {
+      setError("We couldn't reach the server. Check your connection and try again.");
+    }
+    setBusy(false);
+  }
+
+  function onChange(value: string) {
+    const digits = value.replace(/\D/g, "").slice(0, 6); // a pasted "482 913" works too
+    setCode(digits);
+    setError("");
+    if (digits.length === 6) void verify(digits);
   }
 
   return (
-    <div className="space-y-5" aria-live="polite">
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (code.length === 6) void verify(code);
+        else setError("Enter the 6-digit code from WhatsApp.");
+      }}
+      className="space-y-5"
+      aria-live="polite"
+    >
       <div>
-        <h2 className="text-lg font-semibold text-white">One last step: confirm your WhatsApp number</h2>
+        <h2 className="text-lg font-semibold text-white">Enter the code from WhatsApp</h2>
         <p className="mt-1 text-sm text-slate-300">
-          Tap the button. WhatsApp opens with a message ready to send. Press <strong>Send</strong> and you&apos;re registered. Nothing is saved until you do.
+          {sent ? "We sent" : "We're sending"} a 6-digit code to <strong>{to}</strong>. Copy it from the message and paste it here.
         </p>
       </div>
-      <a
-        href={verify.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="block w-full rounded-lg bg-emerald-400 px-5 py-3.5 text-center text-base font-semibold text-ink shadow-glow transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-panel"
-      >
-        Open WhatsApp and send
-      </a>
-      <p className="text-center text-xs text-slate-400">
-        Your code: <span className="font-mono text-slate-200">{verify.code}</span> (valid for 30 minutes)
-      </p>
+      <div>
+        <label htmlFor="field-otp" className="block text-sm font-medium text-slate-200">
+          Verification code
+        </label>
+        <input
+          id="field-otp"
+          ref={inputRef}
+          value={code}
+          onChange={(e) => onChange(e.target.value)}
+          type="text"
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          pattern="[0-9]*"
+          maxLength={9}
+          autoFocus
+          placeholder="123456"
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? "otp-error" : undefined}
+          className={`${inputClass} text-center font-mono text-2xl tracking-[0.4em]`}
+        />
+        {error && (
+          <p id="otp-error" role="alert" className="mt-2 text-sm text-rose-300">
+            {error}
+          </p>
+        )}
+      </div>
       <button
-        type="button"
-        onClick={() => void check()}
-        className="w-full rounded-lg border border-violet-400 px-5 py-3 text-sm font-semibold text-violet-200 hover:bg-violet-500/10 focus:outline-none focus:ring-2 focus:ring-violet-400"
+        type="submit"
+        disabled={busy || code.length !== 6}
+        className="w-full rounded-lg bg-gradient-to-r from-violet-500 to-cyan-400 px-5 py-3.5 text-base font-semibold text-ink shadow-glow transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-panel disabled:cursor-not-allowed disabled:opacity-60"
       >
-        I&apos;ve sent it, check now
+        {busy ? "Checking…" : "Verify and register"}
       </button>
+      <div className="flex items-center justify-between text-sm">
+        <button
+          type="button"
+          onClick={() => void resend()}
+          disabled={wait > 0 || busy}
+          className="text-violet-200 underline disabled:cursor-not-allowed disabled:text-slate-500 disabled:no-underline"
+        >
+          {wait > 0 ? `Send again in ${wait}s` : "Send the code again"}
+        </button>
+        <button type="button" onClick={() => onRestart("")} className="text-slate-400 underline hover:text-slate-200">
+          Wrong number? Start again
+        </button>
+      </div>
       {note && <p className="text-center text-sm text-slate-300">{note}</p>}
-    </div>
+    </form>
   );
 }
 
 export function RegistrationForm({ mode = "none" }: { mode?: Mode }) {
-  const whatsapp = mode === "whatsapp"; // the customer sends us a code (no phone field)
-  const linkMode = mode === "whatsapp-link"; // we send a link to the typed number
-  const [verify, setVerify] = useState<Verify | null>(null);
-  const [linkSent, setLinkSent] = useState(false);
-  const [sentTo, setSentTo] = useState("");
   const router = useRouter();
-  // One token per form load. It lets the server ignore an accidental second send of the same form.
+  // One token per form load. It lets the server ignore an accidental second send of the same form,
+  // and ties the code entry step to this registration.
   const token = useRef<string>("");
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState("");
+  const [otpTo, setOtpTo] = useState<string | null>(null);
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -150,7 +220,7 @@ export function RegistrationForm({ mode = "none" }: { mode?: Mode }) {
       website: String(form.get("website") ?? ""), // honeypot
     };
 
-    const check = validateRegistration(payload, { requirePhone: !whatsapp });
+    const check = validateRegistration(payload);
     if (!check.ok) {
       setErrors(check.errors);
       setFormError("");
@@ -162,22 +232,12 @@ export function RegistrationForm({ mode = "none" }: { mode?: Mode }) {
     setFormError("");
     setSubmitting(true);
     try {
-      const res = await fetch("/api/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; fields?: FieldErrors; verify?: Verify; link?: { queued: boolean } } | null;
-      if (res.ok && data?.ok && data.verify) {
-        setVerify(data.verify);
+      const { ok, data } = await postJson<{ ok?: boolean; error?: string; fields?: FieldErrors; otp?: { to: string } }>("/api/register", payload);
+      if (ok && data?.ok && data.otp) {
+        setOtpTo(data.otp.to);
         return;
       }
-      if (res.ok && data?.ok && data.link) {
-        setSentTo(payload.phone.trim());
-        setLinkSent(true);
-        return;
-      }
-      if (res.ok && data?.ok) {
+      if (ok && data?.ok) {
         router.push("/thank-you");
         return; // keep the button disabled while navigating
       }
@@ -189,20 +249,14 @@ export function RegistrationForm({ mode = "none" }: { mode?: Mode }) {
     setSubmitting(false);
   }
 
-  const restart = useCallback(() => {
-    token.current = ""; // a fresh code for the next attempt
-    setVerify(null);
-    setLinkSent(false);
-    setFormError(linkMode ? "Please check your details and submit the form again." : "Your confirmation code expired. Please submit the form again.");
-  }, [linkMode]);
-
-  const failed = useCallback(() => {
-    token.current = "";
-    setLinkSent(false);
-    setFormError("We couldn't deliver a WhatsApp message to that number. Check the number is right and that it has WhatsApp, then try again.");
+  const restart = useCallback((message: string) => {
+    token.current = ""; // a fresh registration for the next attempt
+    setOtpTo(null);
+    setSubmitting(false);
+    setFormError(message);
   }, []);
 
-  if (verify || linkSent) return <VerifyStep verify={verify} token={token.current} onExpired={restart} onFailed={failed} phone={sentTo} />;
+  if (otpTo) return <OtpStep token={token.current} to={otpTo} onRestart={restart} />;
 
   return (
     <form onSubmit={onSubmit} noValidate className="space-y-5" aria-describedby={formError ? "form-error" : undefined}>
@@ -217,7 +271,7 @@ export function RegistrationForm({ mode = "none" }: { mode?: Mode }) {
           autoComplete="name"
           required
           maxLength={80}
-          placeholder="Alex Morgan"
+          placeholder="Your full name"
           aria-invalid={Boolean(errors.fullName)}
           aria-describedby={errors.fullName ? "err-fullName" : undefined}
           className={inputClass}
@@ -225,14 +279,9 @@ export function RegistrationForm({ mode = "none" }: { mode?: Mode }) {
         {errors.fullName && <p id="err-fullName" className="mt-1 text-sm text-rose-300">{errors.fullName}</p>}
       </div>
 
-      {whatsapp ? (
-        <p className="rounded-lg border border-edge bg-ink/60 px-4 py-3 text-sm text-slate-300">
-          We confirm your phone number on WhatsApp in the next step, so there&apos;s nothing to type here.
-        </p>
-      ) : (
       <div>
         <label htmlFor="field-phone" className="block text-sm font-medium text-slate-200">
-          Phone number
+          {mode === "whatsapp-otp" ? "Mobile number (WhatsApp)" : "Phone number"}
         </label>
         <input
           id="field-phone"
@@ -242,14 +291,19 @@ export function RegistrationForm({ mode = "none" }: { mode?: Mode }) {
           autoComplete="tel"
           required
           maxLength={25}
-          placeholder="+1 555 123 4567"
+          placeholder={PHONE_PLACEHOLDER}
           aria-invalid={Boolean(errors.phone)}
-          aria-describedby={errors.phone ? "err-phone" : undefined}
+          aria-describedby={errors.phone ? "err-phone" : mode === "whatsapp-otp" ? "hint-phone" : undefined}
           className={inputClass}
         />
-        {errors.phone && <p id="err-phone" className="mt-1 text-sm text-rose-300">{errors.phone}</p>}
+        {errors.phone ? (
+          <p id="err-phone" className="mt-1 text-sm text-rose-300">{errors.phone}</p>
+        ) : (
+          mode === "whatsapp-otp" && (
+            <p id="hint-phone" className="mt-1 text-xs text-slate-400">We&apos;ll send a verification code to this number on WhatsApp.</p>
+          )
+        )}
       </div>
-      )}
 
       <div>
         <label htmlFor="field-email" className="block text-sm font-medium text-slate-200">
@@ -300,7 +354,7 @@ export function RegistrationForm({ mode = "none" }: { mode?: Mode }) {
         disabled={submitting}
         className="w-full rounded-lg bg-gradient-to-r from-violet-500 to-cyan-400 px-5 py-3.5 text-base font-semibold text-ink shadow-glow transition hover:brightness-110 focus:outline-none focus:ring-2 focus:ring-white focus:ring-offset-2 focus:ring-offset-panel disabled:cursor-not-allowed disabled:opacity-60"
       >
-        {submitting ? "Registering…" : "Register"}
+        {submitting ? (mode === "whatsapp-otp" ? "Sending code…" : "Registering…") : mode === "whatsapp-otp" ? "Send verification code" : "Register"}
       </button>
     </form>
   );
