@@ -161,6 +161,76 @@ Print at least 3 x 3 cm (5 x 5 cm on a table is comfortable), dark on light, kee
 4. Update `APPS_SCRIPT_URL` and `APPS_SCRIPT_SECRET` on Vercel if the script was re-deployed, set `NEXT_PUBLIC_ZONE_NAME`, replace the placeholder logo in `src/components/Logo.tsx`, redeploy, regenerate the QR (section 8).
 5. Remove your own access to the sheet and Vercel project afterwards. Give the client this README.
 
+## 13. Client setup checklist (with WhatsApp verification)
+
+Use this for a new client. Tick each box in order; every step says how to check it worked. Nothing here needs the developer's own accounts: the client owns the sheet, the Vercel project, the WhatsApp number and the server.
+
+### A. What you need from the client
+- [ ] **A Google account** (Gmail is fine) that will own the sheet and the script.
+- [ ] **A WhatsApp number** dedicated to sending codes, on a phone that can scan a QR code (or enter a pairing code) once. It must not be the client's personal or main business number. A new number should be used for normal chats for a week or two before going live.
+- [ ] **A server for the bridge**: a small always-on Linux machine (1 GB RAM, about $4-6 a month), in the client's name. Vercel cannot run it (see "WhatsApp verification").
+- [ ] **A Vercel account** (the free Hobby plan is enough for a demo; a paid client site should use a Pro team).
+- [ ] The **zone name**, a **logo** file, and the **country** (Pakistan by default).
+- [ ] The client has been told in writing that WhatsApp may restrict a number used this way (see the risk note below) and has accepted it.
+
+### B. Google sheet and script (client's Google account, about 15 minutes)
+- [ ] Create the sheet, then Extensions > Apps Script, and paste `apps-script/Code.gs` (sections 3 and 4).
+- [ ] Script Properties: set `SHARED_SECRET` to a new random value (`openssl rand -hex 32`). Never reuse another client's.
+- [ ] Deploy > New deployment > Web app: execute as **Me**, access **Anyone**. Authorise once. Copy the `/exec` URL.
+- [ ] Check: opening the `/exec` URL in a browser shows only `not_found`.
+- [ ] Redeploy after any later change to `Code.gs`: Deploy > Manage deployments > pencil > Version > **New version** > Deploy. Choosing "New version" is the step people miss; saving alone changes nothing live.
+
+### C. Portal on Vercel (about 10 minutes)
+- [ ] Import the repository on the client's Vercel account (or transfer the project).
+- [ ] Generate a bridge token: `openssl rand -hex 32`. Keep it for steps C and D; it must be identical in both.
+- [ ] Add these Production environment variables, then redeploy:
+
+| Name | Value |
+|---|---|
+| `APPS_SCRIPT_URL` | the `/exec` URL from step B |
+| `APPS_SCRIPT_SECRET` | the `SHARED_SECRET` from step B |
+| `VERIFICATION_MODE` | `whatsapp-otp` (use `none` until the bridge works) |
+| `WHATSAPP_BRIDGE_TOKEN` | the bridge token |
+| `NEXT_PUBLIC_ZONE_NAME` | the zone's name |
+| `NEXT_PUBLIC_DEFAULT_PHONE_COUNTRY` | `PK` (change for another country; this one is read at build time) |
+
+- [ ] Replace the placeholder logo in `src/components/Logo.tsx`, commit and redeploy.
+- [ ] Check: the page loads, shows the zone name, and a fake number such as `0333 3333333` is refused.
+
+### D. Bridge on the server (about 30 minutes)
+- [ ] Install Node 18 or newer and Google Chrome (`/usr/bin/google-chrome`, or set `CHROME_PATH`).
+- [ ] Copy the `poll-bridge` folder from the `whatsapp-web-js-bridges` repository to the server (for example `/home/ubuntu/poll-bridge`) and run `npm ci`.
+- [ ] Create `.env` in that folder (file mode 600, never committed):
+
+```
+POLL_BRIDGE_TOKEN=<another random 32+ character value, only used locally>
+VERIFY_URL=https://<client-portal>.vercel.app/api/whatsapp/outbox
+VERIFY_TOKEN=<the bridge token from step C>
+VERIFY_OUTBOX=1
+PAIR_PHONE=<the sending number, digits only, optional: gives a pairing code instead of a QR>
+```
+
+- [ ] Install the service from `poll-bridge/systemd/wwebjs-poll-bridge.service` (adjust the user and folder), then `sudo systemctl enable --now wwebjs-poll-bridge`. Keep `TimeoutStopSec=90`: a short stop timeout can corrupt the linked session.
+- [ ] Link the number once: read the QR code or pairing code from `journalctl -u wwebjs-poll-bridge -f`, then on the phone open WhatsApp > Linked devices and scan or enter it.
+- [ ] Check: the log shows `verification outbox enabled` and then `state: ready`.
+- [ ] Never put the token in a chat, a ticket or the repository.
+
+### E. Switch on and test (10 minutes)
+- [ ] Set `VERIFICATION_MODE=whatsapp-otp` on Vercel and redeploy.
+- [ ] From a **different** phone (a WhatsApp number cannot message itself), register with a real number and email. The code should arrive within about 10 seconds. Enter it: the thank-you page appears and exactly one row is in the sheet.
+- [ ] Try the same email, then the same number written another way (`03xx` and `+92 3xx`): both must be refused as already registered.
+- [ ] Enter a wrong code: the page shows the tries left. Wait for "Send again" (60 seconds) and check the new code works and the old one does not.
+- [ ] Delete the test rows from the sheet.
+- [ ] Generate the QR code for the final URL (section 8), print one, and scan it with a phone camera.
+
+### F. Handover
+- [ ] Give the client: the sheet, the Vercel project, the server login, this README, and the one-page rule for staff: "if codes stop arriving, check the bridge; to keep taking registrations meanwhile, set `VERIFICATION_MODE=none` on Vercel and redeploy".
+- [ ] Remove the developer's own access to the sheet, the Vercel project and the server.
+- [ ] Agree who watches the bridge (`journalctl -u wwebjs-poll-bridge`), who re-scans the linked device if the session drops, and who pays for the server.
+
+### Staying out of trouble with WhatsApp
+The bridge already sends one message at a time, 3 to 8 seconds apart, at most 30 an hour and 150 a day, only to numbers that are on WhatsApp, and the portal caps a single number at 5 codes per 6 hours. That reduces the risk; it does not remove it. Do not raise the caps, do not use the number for anything else automated, do not add links or promotional text to the code message, and use the official WhatsApp Business Cloud API (about $0.015 per code in Pakistan, per third-party sources; confirm on Meta's rate card) if the number is ever restricted or volume grows.
+
 ## Security notes
 
 - Validation runs on the server (the same rules as the browser): required fields, length limits, email and phone formats, strict types.
