@@ -34,7 +34,7 @@ export function validateRegistration(input: unknown): ValidationResult {
   else if (fullName.length > LIMITS.nameMax) errors.fullName = `Please keep your name under ${LIMITS.nameMax} characters.`;
   else if (CONTROL_CHARS.test(fullName) || !/\p{L}/u.test(fullName)) errors.fullName = "Please enter a valid name.";
 
-  // Any local or international format is accepted and stored as one canonical number (+923001234567).
+  // Any local or international format is accepted and stored as one canonical number (+923124875936).
   const phoneResult = normalizePhone(asString(raw.phone));
   let phone = "";
   if (phoneResult.ok) phone = phoneResult.e164;

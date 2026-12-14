@@ -20,9 +20,9 @@ const fakeSheet = (rows: string[][]) => ({
 
 describe("Apps Script uniqueness", () => {
   it("matches the same phone written in different formats", () => {
-    expect(api.phoneKey_("0300 1234567")).toBe(api.phoneKey_("+923001234567"));
+    expect(api.phoneKey_("0312 4875936")).toBe(api.phoneKey_("+923124875936"));
     expect(api.phoneKey_("+1 (555) 123-4567")).toBe(api.phoneKey_("5551234567"));
-    expect(api.phoneKey_("0300 1234568")).not.toBe(api.phoneKey_("0300 1234567"));
+    expect(api.phoneKey_("0312 4875937")).not.toBe(api.phoneKey_("0312 4875936"));
   });
 
   it("treats Gmail dots, +tags and case as the same address, but not other providers' dots", () => {
@@ -32,10 +32,10 @@ describe("Apps Script uniqueness", () => {
   });
 
   it("detects a repeated email OR a repeated phone, and lets a new person through", () => {
-    const sheet = fakeSheet([["+923001234567", "sara@example.com"]]);
-    expect(api.alreadyRegistered_(sheet, "03001234567", "other@example.com")).toBe(true);
+    const sheet = fakeSheet([["+923124875936", "sara@example.com"]]);
+    expect(api.alreadyRegistered_(sheet, "03124875936", "other@example.com")).toBe(true);
     expect(api.alreadyRegistered_(sheet, "03119999999", "SARA@example.com")).toBe(true);
     expect(api.alreadyRegistered_(sheet, "03119999999", "other@example.com")).toBe(false);
-    expect(api.alreadyRegistered_(fakeSheet([]), "03001234567", "sara@example.com")).toBe(false);
+    expect(api.alreadyRegistered_(fakeSheet([]), "03124875936", "sara@example.com")).toBe(false);
   });
 });

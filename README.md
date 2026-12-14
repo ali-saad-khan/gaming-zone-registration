@@ -127,7 +127,7 @@ Print at least 3 x 3 cm (5 x 5 cm on a table is comfortable), dark on light, kee
 1. Open the deployed URL (or scan the QR).
 2. Submit with test details (use your own number and email).
 3. You should land on "You're registered!". Open the sheet and confirm a new row appeared with the six columns filled.
-4. Submit again with the same email or the same phone number (even written differently, e.g. `0300 1234567` and `+92 300 1234567`): the form shows "already registered" and no second row is added.
+4. Submit again with the same email or the same phone number (even written differently, e.g. `0312 4875936` and `+92 312 4875936`): the form shows "already registered" and no second row is added.
 5. Delete your test rows from the sheet before handing over.
 
 ## 10. Troubleshooting
@@ -192,7 +192,7 @@ tests/                           Vitest suite (Google is mocked)
 
 Set `VERIFICATION_MODE=whatsapp-otp` and each customer proves their number before anything is saved. The default, `none`, stores the typed number as is (after format checking).
 
-1. The form asks for **name, mobile number and email**. The number can be typed the local way (`0300 1234567`, `3001234567`) or internationally (`+92 300 1234567`, `0092...`); it is stored in one canonical form, `+923001234567`. The default country is Pakistan (`NEXT_PUBLIC_DEFAULT_PHONE_COUNTRY`); for Pakistan only mobile numbers are accepted, because the code goes to WhatsApp.
+1. The form asks for **name, mobile number and email**. The number can be typed the local way (`0312 4875936`, `3124875936`) or internationally (`+92 312 4875936`, `0092...`); it is stored in one canonical form, `+923124875936`. The default country is Pakistan (`NEXT_PUBLIC_DEFAULT_PHONE_COUNTRY`); for Pakistan only real mobile numbers are accepted (operator prefixes 300-349 and 355 followed by 7 digits), because the code goes to WhatsApp. Obviously fake numbers are refused before any code is sent: `0333 3333333`, `0300 0000000`, `0300 1234567`, `0345 7654321`, alternating patterns such as `0312 1212121`, and five or more of the same digit in a row.
 2. The server checks that the email and number are not registered yet, generates a random 6-digit code, and parks the registration in the Apps Script cache. Only a **salted hash** of the code is kept. **Nothing is written to the sheet yet.**
 3. The code is queued as a WhatsApp message. Vercel cannot reach the bridge (it listens only on its server's loopback), so the **bridge pulls** the queue every few seconds from `/api/whatsapp/outbox`, checks that the number is on WhatsApp, sends the message, and reports `sent` or `failed` to `/api/whatsapp/ack`. A number that is not on WhatsApp sends the customer back to the form with a clear message.
 4. The customer copies the code from WhatsApp and pastes it into the page (it submits itself on the sixth digit). A right code writes the row with the number the code was sent to, and the customer lands on the thank-you page.

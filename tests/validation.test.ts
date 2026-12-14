@@ -4,11 +4,11 @@ import { validBody } from "./helpers";
 
 describe("validateRegistration", () => {
   it("accepts a valid submission and normalises it", () => {
-    const r = validateRegistration(validBody({ fullName: "  Alex   Morgan ", phone: "0300 1234567" }));
+    const r = validateRegistration(validBody({ fullName: "  Alex   Morgan ", phone: "0312 4875936" }));
     expect(r.ok).toBe(true);
     if (r.ok) {
       expect(r.data.fullName).toBe("Alex Morgan");
-      expect(r.data.phone).toBe("+923001234567");
+      expect(r.data.phone).toBe("+923124875936");
       expect(r.data.email).toBe("alex@example.com");
       expect(r.data.marketingConsent).toBe(false);
     }

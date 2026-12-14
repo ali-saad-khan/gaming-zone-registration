@@ -5,7 +5,7 @@ type Script = ReturnType<typeof createFakeScript>;
 const MIN = 60 * 1000;
 
 const start = (s: Script, over: Record<string, unknown> = {}) =>
-  s.call({ action: "otp_start", token: TOKEN_A, code: "482913", name: "Sara Khan", phone: "923001234567", email: "sara@example.com", consent: true, ...over });
+  s.call({ action: "otp_start", token: TOKEN_A, code: "482913", name: "Sara Khan", phone: "923124875936", email: "sara@example.com", consent: true, ...over });
 const check = (s: Script, code: string, token = TOKEN_A) => s.call({ action: "otp_check", token, code });
 const pop = (s: Script) => (s.call({ action: "outbox_pop" }) as { items: { id: string; phone: string; code: string }[] }).items;
 
@@ -16,7 +16,7 @@ describe("WhatsApp OTP (real Code.gs, fake sheet, cache and clock)", () => {
     expect(s.data).toHaveLength(0);
     expect(s.call({ action: "status", token: TOKEN_A })).toMatchObject({ state: "queued" });
 
-    expect(pop(s)).toEqual([{ id: TOKEN_A, phone: "923001234567", code: "482913" }]);
+    expect(pop(s)).toEqual([{ id: TOKEN_A, phone: "923124875936", code: "482913" }]);
     expect(pop(s)).toEqual([]); // handed out once
     s.call({ action: "outbox_ack", id: TOKEN_A, status: "sent" });
     expect(s.call({ action: "status", token: TOKEN_A })).toMatchObject({ state: "sent" });
@@ -24,7 +24,7 @@ describe("WhatsApp OTP (real Code.gs, fake sheet, cache and clock)", () => {
 
     expect(check(s, "482913")).toEqual({ ok: true });
     expect(s.data).toHaveLength(1);
-    expect(s.data[0]?.slice(2)).toEqual(["Sara Khan", "+923001234567", "sara@example.com", "Yes"]);
+    expect(s.data[0]?.slice(2)).toEqual(["Sara Khan", "+923124875936", "sara@example.com", "Yes"]);
     expect(s.call({ action: "status", token: TOKEN_A })).toMatchObject({ state: "verified" });
   });
 
@@ -89,7 +89,7 @@ describe("WhatsApp OTP (real Code.gs, fake sheet, cache and clock)", () => {
     expect(s.call({ action: "otp_resend", token: TOKEN_A, code: "111111" })).toMatchObject({ error: "too_soon", waitSeconds: 60 });
     s.advance(61 * 1000);
     expect(s.call({ action: "otp_resend", token: TOKEN_A, code: "111111" })).toEqual({ ok: true });
-    expect(pop(s)).toEqual([{ id: TOKEN_A, phone: "923001234567", code: "111111" }]);
+    expect(pop(s)).toEqual([{ id: TOKEN_A, phone: "923124875936", code: "111111" }]);
     expect(check(s, "482913")).toMatchObject({ error: "wrong_code" }); // the old code no longer works
     s.advance(61 * 1000);
     expect(s.call({ action: "otp_resend", token: TOKEN_A, code: "222222" })).toEqual({ ok: true });
@@ -113,7 +113,7 @@ describe("WhatsApp OTP (real Code.gs, fake sheet, cache and clock)", () => {
     start(s);
     check(s, "482913");
     expect(start(s, { token: uuidN(2), email: "SARA@example.com", phone: "923111111111" })).toMatchObject({ error: "already_registered" });
-    expect(start(s, { token: uuidN(3), email: "new@example.com", phone: "03001234567" })).toMatchObject({ error: "already_registered" });
+    expect(start(s, { token: uuidN(3), email: "new@example.com", phone: "03124875936" })).toMatchObject({ error: "already_registered" });
     expect(pop(s)).toEqual([]);
   });
 
@@ -138,9 +138,9 @@ describe("WhatsApp OTP (real Code.gs, fake sheet, cache and clock)", () => {
 
   it("limits how many codes one number receives, however it is written", () => {
     const s = createFakeScript();
-    const formats = ["923001234567", "03001234567", "3001234567", "923001234567", "0300-1234567"];
+    const formats = ["923124875936", "03124875936", "3124875936", "923124875936", "0312-4875936"];
     formats.forEach((phone, i) => expect(start(s, { token: uuidN(10 + i), phone, email: `a${i}@example.com` })).toMatchObject({ ok: true }));
-    expect(start(s, { token: uuidN(99), phone: "923001234567", email: "z@example.com" })).toMatchObject({ error: "rate_limited" });
+    expect(start(s, { token: uuidN(99), phone: "923124875936", email: "z@example.com" })).toMatchObject({ error: "rate_limited" });
     expect(start(s, { token: uuidN(98), phone: "923009999999", email: "y@example.com" })).toMatchObject({ ok: true });
   });
 
@@ -197,7 +197,7 @@ describe("WhatsApp OTP (real Code.gs, fake sheet, cache and clock)", () => {
 
   it("the plain-mode direct write still enforces uniqueness", () => {
     const s = createFakeScript();
-    const row = ["id", "2026-01-01T00:00:00Z", "Alex", "+923001234567", "alex@example.com", "No"];
+    const row = ["id", "2026-01-01T00:00:00Z", "Alex", "+923124875936", "alex@example.com", "No"];
     expect(s.call({ dedupeKey: "k1", row })).toEqual({ ok: true });
     expect(s.call({ dedupeKey: "k2", row })).toMatchObject({ error: "already_registered" });
   });

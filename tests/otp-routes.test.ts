@@ -45,21 +45,21 @@ const enter = (code: string, token = TOKEN_A) => verify(post("/api/register/veri
 
 describe("WhatsApp OTP routes", () => {
   it("submitting saves nothing, sets no cookie, and queues one code for the number typed in any local format", async () => {
-    const res = await submit({ phone: "0300 1234567" });
+    const res = await submit({ phone: "0312 4875936" });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, otp: { to: "+92•••••••567" } });
+    expect(await res.json()).toEqual({ ok: true, otp: { to: "+92•••••••936" } });
     expect(res.headers.get("set-cookie")).toBeNull();
     expect(script.data).toHaveLength(0);
 
     const { items } = await pull();
     expect(items).toHaveLength(1);
-    expect(items[0]?.phone).toBe("923001234567");
+    expect(items[0]?.phone).toBe("923124875936");
     expect(items[0]?.text).toMatch(/^Your Your Gaming Zone verification code:\n\n\d{6}\n\nIt expires in 10 minutes\./);
     expect((await pull()).items).toHaveLength(0);
   });
 
   it("completes the flow: code from WhatsApp -> row saved with the normalised number -> cookie for the thank-you page", async () => {
-    await submit({ phone: "+92 0300 1234567" });
+    await submit({ phone: "+92 0312 4875936" });
     const [item] = (await pull()).items;
     await ack(bridge("POST", "/api/whatsapp/ack", { id: TOKEN_A, status: "sent" }));
     expect(await (await status(new Request(`https://zone.example/api/register/status?token=${TOKEN_A}`))).json()).toMatchObject({ state: "sent" });
@@ -68,7 +68,7 @@ describe("WhatsApp OTP routes", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("set-cookie")).toContain(`${SUCCESS_COOKIE}=1`);
     expect(script.data).toHaveLength(1);
-    expect(script.data[0]?.[3]).toBe("+923001234567");
+    expect(script.data[0]?.[3]).toBe("+923124875936");
     expect(await (await status(new Request(`https://zone.example/api/register/status?token=${TOKEN_A}`))).json()).toMatchObject({ state: "verified" });
   });
 
@@ -117,14 +117,14 @@ describe("WhatsApp OTP routes", () => {
     await submit();
     const [item] = (await pull()).items;
     await enter(codeFrom(item?.text ?? ""));
-    const dupEmail = await submit({ clientToken: randomUUID(), phone: "0321 7654321" });
+    const dupEmail = await submit({ clientToken: randomUUID(), phone: "0321 8847391" });
     expect(dupEmail.status).toBe(409);
-    const dupPhone = await submit({ clientToken: randomUUID(), email: "other@example.com", phone: "+92 300 1234567" });
+    const dupPhone = await submit({ clientToken: randomUUID(), email: "other@example.com", phone: "+92 312 4875936" });
     expect(dupPhone.status).toBe(409);
     expect(await dupPhone.json()).toMatchObject({ code: "already_registered" });
 
-    for (let i = 0; i < 5; i++) expect((await submit({ clientToken: randomUUID(), email: `n${i}@example.com`, phone: "0345 1112233" })).status).toBe(200);
-    const limited = await submit({ clientToken: randomUUID(), email: "n9@example.com", phone: "0345-1112233" });
+    for (let i = 0; i < 5; i++) expect((await submit({ clientToken: randomUUID(), email: `n${i}@example.com`, phone: "0345 1572233" })).status).toBe(200);
+    const limited = await submit({ clientToken: randomUUID(), email: "n9@example.com", phone: "0345-1572233" });
     expect(limited.status).toBe(429);
     expect(await limited.json()).toMatchObject({ code: "rate_limited" });
   });
@@ -139,7 +139,7 @@ describe("WhatsApp OTP routes", () => {
   });
 
   it("validates the number: local formats pass, landlines and nonsense are refused with a clear message", async () => {
-    for (const phone of ["03001234567", "3001234567", "00923001234567"]) {
+    for (const phone of ["03124875936", "3124875936", "00923124875936"]) {
       script = createFakeScript();
       registrationLimiter.reset();
       expect((await submit({ phone, clientToken: randomUUID() })).status, phone).toBe(200);
@@ -182,10 +182,10 @@ describe("WhatsApp OTP routes", () => {
 
   it("plain mode (none) still saves directly, with the number normalised", async () => {
     vi.stubEnv("VERIFICATION_MODE", "none");
-    const res = await submit({ phone: "0300-1234567" });
+    const res = await submit({ phone: "0312-4875936" });
     expect(res.status).toBe(200);
     expect(res.headers.get("set-cookie")).toContain(`${SUCCESS_COOKIE}=1`);
-    expect(script.data[0]?.[3]).toBe("+923001234567");
+    expect(script.data[0]?.[3]).toBe("+923124875936");
   });
 
   it("never logs codes, numbers or names", async () => {
@@ -193,6 +193,6 @@ describe("WhatsApp OTP routes", () => {
     await submit();
     await outbox(bridge("GET", "/api/whatsapp/outbox"));
     await enter("123456");
-    expect(JSON.stringify((console.error as unknown as { mock: { calls: unknown[] } }).mock.calls)).not.toMatch(/123456|923001234567|0300|Alex/);
+    expect(JSON.stringify((console.error as unknown as { mock: { calls: unknown[] } }).mock.calls)).not.toMatch(/123456|923124875936|0300|Alex/);
   });
 });
